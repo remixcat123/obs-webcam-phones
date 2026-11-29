@@ -397,7 +397,7 @@ function listCodecs(kind) {
   }
 }
 
-function showDiagnostics() {
+async function showDiagnostics() {
   const t = appState.track;
   const dump = {
     userAgent: navigator.userAgent,
@@ -410,6 +410,20 @@ function showDiagnostics() {
     senderCodecs: listCodecs('sender'),
     receiverCodecs: listCodecs('receiver'),
   };
+  const connections = [];
+  for (const pc of appState.activePeerConnections) {
+    try {
+      const m = await collectWebRtcStats(pc, null);
+      connections.push({
+        state: pc.connectionState,
+        codec: m.codecLabel,
+        limit: m.limitReason,
+        resolution: m.resolution,
+        fps: m.fps,
+      });
+    } catch (_) {}
+  }
+  dump.connections = connections;
   let ta = getEl('diag-output');
   if (!ta) {
     ta = document.createElement('textarea');
@@ -716,9 +730,10 @@ function startStatsMonitor() {
       return;
     }
 
-    const activePc = Array.from(appState.activePeerConnections).find(
-      (pc) => pc && pc.connectionState !== 'closed'
+    const livePcs = Array.from(appState.activePeerConnections).filter(
+      (pc) => pc && pc.connectionState !== 'closed' && pc.connectionState !== 'failed'
     );
+    const activePc = livePcs[livePcs.length - 1];   // la más reciente
     if (!activePc) {
       const resEl = getEl('stat-resolution');
       const fpsEl = getEl('stat-fps');
@@ -754,7 +769,10 @@ function startStatsMonitor() {
           : '--';
     }
     const codecEl = getEl('stat-codec');
-    if (codecEl) codecEl.textContent = metrics.codecLabel || '--';
+    if (codecEl) {
+      const extra = livePcs.length > 1 ? ` · ${livePcs.length} conexiones` : '';
+      codecEl.textContent = (metrics.codecLabel || '--') + extra;
+    }
   };
 
   updateOnce();
