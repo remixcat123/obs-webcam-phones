@@ -55,7 +55,7 @@ export async function applySenderEncodingParams(peerConnection, bitrateKbps) {
     const updatedParams = {
       ...params,
       encodings,
-      degradationPreference: 'maintain-resolution',
+      degradationPreference: 'maintain-framerate',
     };
 
     try {
@@ -104,11 +104,60 @@ export async function replaceActiveVideoTrack(peerConnection, newTrack) {
   return replaced;
 }
 
+function applyCodecPreference(pc, codec) {
+  if (!pc || !codec || codec === "auto") return false;
+  if (typeof pc.getTransceivers !== "function") return false;
+
+  const want = codec === "h264" ? "video/h264" : "video/vp8";
+  const sources = [];
+  if (typeof RTCRtpSender !== "undefined" && RTCRtpSender.getCapabilities) {
+    sources.push(RTCRtpSender.getCapabilities("video"));
+  }
+  if (typeof RTCRtpReceiver !== "undefined" && RTCRtpReceiver.getCapabilities) {
+    sources.push(RTCRtpReceiver.getCapabilities("video"));
+  }
+
+  let applied = false;
+  for (const caps of sources) {
+    if (!caps || !Array.isArray(caps.codecs)) continue;
+    const wanted = caps.codecs.filter((c) => c.mimeType.toLowerCase() === want);
+    if (!wanted.length) continue;
+
+    if (codec === "h264") {
+      // packetization-mode=1 y perfil baseline primero (mejor compatibilidad)
+      const score = (c) => {
+        const f = c.sdpFmtpLine || "";
+        let s = 0;
+        if (/packetization-mode=1/.test(f)) s += 2;
+        if (/profile-level-id=42e0/i.test(f)) s += 2;
+        else if (/profile-level-id=42/i.test(f)) s += 1;
+        return -s;
+      };
+      wanted.sort((a, b) => score(a) - score(b));
+    }
+
+    const ordered = [...wanted, ...caps.codecs.filter((c) => !wanted.includes(c))];
+    for (const tr of pc.getTransceivers()) {
+      const kind =
+        (tr.sender && tr.sender.track && tr.sender.track.kind) ||
+        (tr.receiver && tr.receiver.track && tr.receiver.track.kind);
+      if (kind !== "video" || typeof tr.setCodecPreferences !== "function") continue;
+      try {
+        tr.setCodecPreferences(ordered);
+        applied = true;
+      } catch (_) {}
+    }
+    if (applied) break;
+  }
+  return applied;
+}
+
 export function createEmitterPeer(options = {}) {
   const {
     roomId,
     getPassword = () => "",
     getStream = () => null,
+    getCodec = () => "auto",
     bitrateKbps = 4000,
     peerConfig = {},
     onIncomingCall = null,
@@ -268,6 +317,12 @@ export function createEmitterPeer(options = {}) {
 
     try {
       call.answer(stream);
+      if (call.peerConnection) {
+        applyCodecPreference(
+          call.peerConnection,
+          typeof getCodec === "function" ? getCodec() : "auto"
+        );
+      }
       if (call.peerConnection) {
         attachPeerConnectionHandlers(call, call.peerConnection);
       }
@@ -700,6 +755,7 @@ export async function collectWebRtcStats(peerConnection, prevSample = null) {
     bitrateKbps: 0,
     rttMs: null,
     limitReason: '',
+    codecLabel: '',
     sample: prevSample || null,
   };
 
@@ -725,6 +781,8 @@ export async function collectWebRtcStats(peerConnection, prevSample = null) {
   let sampleTimestamp = null;
   let rttMs = null;
   let limitReason = '';
+  let encoderImpl = '';
+  let codecId = '';
   const trackMap = new Map();
   const candidatePairs = [];
 
@@ -747,6 +805,8 @@ export async function collectWebRtcStats(peerConnection, prevSample = null) {
       if (typeof stat.qualityLimitationReason === 'string') {
         limitReason = stat.qualityLimitationReason;
       }
+      if (typeof stat.encoderImplementation === 'string') encoderImpl = stat.encoderImplementation;
+      if (stat.codecId) codecId = stat.codecId;
       if (typeof stat.bytesSent === 'number') {
         totalBytesSent += stat.bytesSent;
       }
@@ -794,6 +854,15 @@ export async function collectWebRtcStats(peerConnection, prevSample = null) {
       rttMs = Math.round(stat.roundTripTime * 1000);
     }
   });
+
+  let codecLabel = '';
+  if (codecId && typeof report.get === 'function') {
+    const c = report.get(codecId);
+    if (c && typeof c.mimeType === 'string') {
+      const name = c.mimeType.replace('video/', '');
+      codecLabel = encoderImpl ? `${name} · ${encoderImpl}` : name;
+    }
+  }
 
   if (resolution === 'N/A' && typeof peerConnection.getSenders === 'function') {
     const videoSender = peerConnection
@@ -871,6 +940,7 @@ export async function collectWebRtcStats(peerConnection, prevSample = null) {
     bitrateKbps,
     rttMs,
     limitReason,
+    codecLabel,
     sample: {
       timestamp: sampleTimestamp,
       bytesSent: totalBytesSent,

@@ -75,6 +75,7 @@ const appState = {
   resolutionId: '720p-16x9',
   fps: 30,
   bitrateKbps: 4000,
+  codec: 'auto',
   stream: null,
   track: null,
   capabilities: {},
@@ -637,6 +638,7 @@ function setupEmitterPeer() {
       roomId: appState.roomId,
       getPassword: () => appState.roomPassword,
       getStream: () => appState.stream,
+      getCodec: () => appState.codec,
       bitrateKbps: appState.bitrateKbps,
       peerConfig: getPeerConfig(),
       onIncomingCall: (call) => {
@@ -698,10 +700,12 @@ function startStatsMonitor() {
       const fpsEl = getEl('stat-fps');
       const brEl = getEl('stat-bitrate');
       const rttEl = getEl('stat-rtt');
+      const codecElIdle = getEl('stat-codec');
       if (resEl) resEl.textContent = '--';
       if (fpsEl) fpsEl.textContent = '--';
       if (brEl) brEl.textContent = '--';
       if (rttEl) rttEl.textContent = '--';
+      if (codecElIdle) codecElIdle.textContent = '--';
       return;
     }
 
@@ -714,7 +718,7 @@ function startStatsMonitor() {
     const rttEl = getEl('stat-rtt');
 
     if (resEl) resEl.textContent = metrics.resolution || '--';
-        if (fpsEl) {
+    if (fpsEl) {
       const lim = metrics.limitReason && metrics.limitReason !== 'none' ? ` (${metrics.limitReason})` : '';
       fpsEl.textContent = metrics.fps > 0 ? `${metrics.fps} fps${lim}` : '--';
     }
@@ -725,6 +729,8 @@ function startStatsMonitor() {
           ? `${metrics.rttMs} ms`
           : '--';
     }
+    const codecEl = getEl('stat-codec');
+    if (codecEl) codecEl.textContent = metrics.codecLabel || '--';
   };
 
   updateOnce();
@@ -805,6 +811,19 @@ function bindEmitterEvents() {
         }
         showToast(`Bitrate máx. configurado: ${appState.bitrateKbps} kbps`);
       }
+    });
+  }
+
+  const codecSelect = getEl('codec-select');
+  if (codecSelect) {
+    codecSelect.addEventListener('change', () => {
+      appState.codec = codecSelect.value;
+      saveSession({ codec: appState.codec });
+      const ctrl = appState.emitterPeerController;
+      if (ctrl && typeof ctrl.closeCalls === 'function') ctrl.closeCalls();
+      showToast(
+        `Códec: ${codecSelect.options[codecSelect.selectedIndex].text}. Reconectando receptor...`
+      );
     });
   }
 
@@ -904,9 +923,6 @@ function bindEmitterEvents() {
         preferredDeviceId: appState.selectedDeviceId,
         allowRearFallback: false,
       });
-      if (appState.emitterPeerController && appState.emitterPeerController.closeCalls) {
-        appState.emitterPeerController.closeCalls();
-      }
     });
   }
 
@@ -923,9 +939,6 @@ function bindEmitterEvents() {
           preferredDeviceId: appState.selectedDeviceId,
           allowRearFallback: false,
         });
-        if (appState.emitterPeerController && appState.emitterPeerController.closeCalls) {
-          appState.emitterPeerController.closeCalls();
-        }
       }
     });
   }
@@ -1224,6 +1237,7 @@ export async function initApp() {
   appState.resolutionId = s.resolutionId || appState.resolutionId;
   appState.fps = s.fps || appState.fps;
   appState.bitrateKbps = s.bitrateKbps || appState.bitrateKbps;
+  appState.codec = s.codec || 'auto';
   appState.selectedDeviceId = s.deviceId || '';
   
   const roomIdInput = getEl('room-id-input');
@@ -1234,6 +1248,8 @@ export async function initApp() {
   appState.profiles = loadProfilesFromLocalStorage();
 
   populateFormatSelectors();
+  const codecSel = getEl('codec-select');
+  if (codecSel) codecSel.value = appState.codec;
   refreshProfileSelectOptions();
   bindEmitterEvents();
 
