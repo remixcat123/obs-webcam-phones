@@ -56,7 +56,6 @@ export async function applySenderEncodingParams(peerConnection, bitrateKbps) {
       ...params,
       encodings,
       degradationPreference: 'maintain-framerate',
-      //degradationPreference: 'maintain-resolution',
     };
 
     try {
@@ -105,8 +104,32 @@ export async function replaceActiveVideoTrack(peerConnection, newTrack) {
   return replaced;
 }
 
+function videoCodecsFromSdp(sdp) {
+  if (!sdp) return [];
+  let inVideo = false;
+  let order = [];
+  const names = {};
+  for (const line of sdp.split(/\r?\n/)) {
+    if (line.startsWith("m=")) {
+      inVideo = line.startsWith("m=video");
+      if (inVideo) order = line.split(" ").slice(3);
+      continue;
+    }
+    if (!inVideo) continue;
+    const m = /^a=rtpmap:(\d+) (\S+)/.exec(line);
+    if (m) names[m[1]] = m[2];
+  }
+  return [
+    ...new Set(
+      order
+        .map((pt) => names[pt] || pt)
+        .filter((n) => !/^(rtx|red|ulpfec|flexfec)/i.test(n))
+    ),
+  ];
+}
+
 function applyCodecPreference(pc, codec) {
-  const info = { requested: codec, applied: false, reason: "", videoTransceivers: 0, errors: [] };
+  const info = { requested: codec, applied: false, reason: "", videoTransceivers: 0, errors: [], offerCodecs: [], answerCodecs: [] };
   if (!pc || !codec || codec === "auto") {
     info.reason = "auto";
     return info;
@@ -154,7 +177,8 @@ function applyCodecPreference(pc, codec) {
       wanted.sort((a, b) => score(a) - score(b));
     }
 
-    const ordered = [...wanted, ...caps.codecs.filter((c) => !wanted.includes(c))];
+    const helpers = caps.codecs.filter((c) => /\/(rtx|red|ulpfec|flexfec-03)$/i.test(c.mimeType));
+    const ordered = [...wanted, ...helpers];
     for (const tr of videoTransceivers) {
       if (typeof tr.setCodecPreferences !== "function") {
         info.errors.push("sin setCodecPreferences");
@@ -344,10 +368,17 @@ export function createEmitterPeer(options = {}) {
     try {
       call.answer(stream);
       if (call.peerConnection) {
+        const pc = call.peerConnection;
         const codecInfo = applyCodecPreference(
-          call.peerConnection,
+          pc,
           typeof getCodec === "function" ? getCodec() : "auto"
         );
+        setTimeout(() => {
+          try {
+            codecInfo.offerCodecs = videoCodecsFromSdp(pc.remoteDescription && pc.remoteDescription.sdp);
+            codecInfo.answerCodecs = videoCodecsFromSdp(pc.localDescription && pc.localDescription.sdp);
+          } catch (_) {}
+        }, 1500);
         if (typeof onCodecResult === "function") onCodecResult(codecInfo);
       }
       if (call.peerConnection) {
