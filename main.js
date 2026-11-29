@@ -904,6 +904,9 @@ function bindEmitterEvents() {
         preferredDeviceId: appState.selectedDeviceId,
         allowRearFallback: false,
       });
+      if (appState.emitterPeerController && appState.emitterPeerController.closeCalls) {
+        appState.emitterPeerController.closeCalls();
+      }
     });
   }
 
@@ -920,9 +923,13 @@ function bindEmitterEvents() {
           preferredDeviceId: appState.selectedDeviceId,
           allowRearFallback: false,
         });
+        if (appState.emitterPeerController && appState.emitterPeerController.closeCalls) {
+          appState.emitterPeerController.closeCalls();
+        }
       }
     });
   }
+
 
   const reapplyBtn = getEl('reapply-controls-btn');
   if (reapplyBtn) {

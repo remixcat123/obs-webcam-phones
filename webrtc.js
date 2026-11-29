@@ -55,7 +55,7 @@ export async function applySenderEncodingParams(peerConnection, bitrateKbps) {
     const updatedParams = {
       ...params,
       encodings,
-      degradationPreference: 'maintain-framerate',
+      degradationPreference: 'maintain-resolution',
     };
 
     try {
@@ -107,19 +107,19 @@ export async function replaceActiveVideoTrack(peerConnection, newTrack) {
 export function createEmitterPeer(options = {}) {
   const {
     roomId,
-    getPassword = () => '',
+    getPassword = () => "",
     getStream = () => null,
     bitrateKbps = 4000,
     peerConfig = {},
     onIncomingCall = null,
     onStatusChange = null,
-    onError = null,
+    onError = null
   } = options || {};
 
   const PeerCtor = getPeerConstructor();
   if (!PeerCtor) {
-    const err = new Error('PeerJS no está cargado en el entorno global.');
-    if (typeof onError === 'function') onError(err);
+    const err = new Error("PeerJS no está cargado en el entorno global.");
+    if (typeof onError === "function") onError(err);
     throw err;
   }
 
@@ -128,18 +128,18 @@ export function createEmitterPeer(options = {}) {
   const activeCalls = new Set();
 
   const notifyStatus = (status, detail) => {
-    if (!destroyed && typeof onStatusChange === 'function') {
+    if (!destroyed && typeof onStatusChange === "function") {
       onStatusChange(status, detail);
     }
   };
 
   const notifyError = (err) => {
-    if (!destroyed && typeof onError === 'function') {
+    if (!destroyed && typeof onError === "function") {
       onError(err);
     }
   };
 
-  notifyStatus('init', { roomId });
+  notifyStatus("init", { roomId });
 
   const resolvedPeerConfig = getPeerConfig(peerConfig);
   const peer = roomId
@@ -151,18 +151,18 @@ export function createEmitterPeer(options = {}) {
     pc.__obsP2pBound = true;
     applySenderEncodingParams(pc, currentBitrateKbps);
 
-    pc.addEventListener('connectionstatechange', () => {
+    pc.addEventListener("connectionstatechange", () => {
       if (destroyed) return;
-      if (pc.connectionState === 'connected') {
-        notifyStatus('streaming', { activeCalls: activeCalls.size });
+      if (pc.connectionState === "connected") {
+        notifyStatus("streaming", { activeCalls: activeCalls.size });
       } else if (
-        pc.connectionState === 'disconnected' ||
-        pc.connectionState === 'failed' ||
-        pc.connectionState === 'closed'
+        pc.connectionState === "disconnected" ||
+        pc.connectionState === "failed" ||
+        pc.connectionState === "closed"
       ) {
         if (call) activeCalls.delete(call);
-        notifyStatus(activeCalls.size > 0 ? 'streaming' : 'ready', {
-          activeCalls: activeCalls.size,
+        notifyStatus(activeCalls.size > 0 ? "streaming" : "ready", {
+          activeCalls: activeCalls.size
         });
       }
     });
@@ -179,33 +179,33 @@ export function createEmitterPeer(options = {}) {
     const cleanupCall = () => {
       activeCalls.delete(call);
       if (!destroyed) {
-        notifyStatus(activeCalls.size > 0 ? 'streaming' : 'ready', {
-          activeCalls: activeCalls.size,
+        notifyStatus(activeCalls.size > 0 ? "streaming" : "ready", {
+          activeCalls: activeCalls.size
         });
       }
     };
 
-    call.on('stream', () => {
+    call.on("stream", () => {
       if (call.peerConnection) {
         attachPeerConnectionHandlers(call, call.peerConnection);
       }
       if (!destroyed) {
-        notifyStatus('streaming', { activeCalls: activeCalls.size });
+        notifyStatus("streaming", { activeCalls: activeCalls.size });
       }
     });
-    call.on('close', cleanupCall);
-    call.on('error', (callErr) => {
+    call.on("close", cleanupCall);
+    call.on("error", (callErr) => {
       cleanupCall();
       notifyError(callErr);
     });
   };
 
-  peer.on('open', (id) => {
+  peer.on("open", (id) => {
     if (destroyed) return;
-    notifyStatus('ready', { peerId: id, activeCalls: activeCalls.size });
+    notifyStatus("ready", { peerId: id, activeCalls: activeCalls.size });
   });
 
-  peer.on('call', (call) => {
+  peer.on("call", (call) => {
     if (destroyed) {
       try {
         call.close();
@@ -213,24 +213,27 @@ export function createEmitterPeer(options = {}) {
       return;
     }
 
-    if (typeof onIncomingCall === 'function') {
+    if (typeof onIncomingCall === "function") {
       try {
         onIncomingCall(call);
       } catch (_) {}
     }
 
     const expectedPassword =
-      typeof getPassword === 'function' ? String(getPassword() || '') : '';
+      typeof getPassword === "function" ? String(getPassword() || "") : "";
     const providedPassword =
-      call && call.metadata && typeof call.metadata.password === 'string'
+      call && call.metadata && typeof call.metadata.password === "string"
         ? call.metadata.password
-        : '';
+        : "";
 
     if (expectedPassword.length > 0 && providedPassword !== expectedPassword) {
-      const authError = new Error('Contraseña de sala inválida o faltante.');
-      authError.code = 'INVALID_PASSWORD';
+      const authError = new Error("Contraseña de sala inválida o faltante.");
+      authError.code = "INVALID_PASSWORD";
       try {
-        if (call.peerConnection && typeof call.peerConnection.close === 'function') {
+        if (
+          call.peerConnection &&
+          typeof call.peerConnection.close === "function"
+        ) {
           call.peerConnection.close();
         }
         call.close();
@@ -239,13 +242,16 @@ export function createEmitterPeer(options = {}) {
       return;
     }
 
-    const stream = typeof getStream === 'function' ? getStream() : null;
+    const stream = typeof getStream === "function" ? getStream() : null;
     if (!hasValidVideoStream(stream)) {
       const streamError = new Error(
-        'No hay MediaStream de video activo disponible para responder la llamada.'
+        "No hay MediaStream de video activo disponible para responder la llamada."
       );
       try {
-        if (call.peerConnection && typeof call.peerConnection.close === 'function') {
+        if (
+          call.peerConnection &&
+          typeof call.peerConnection.close === "function"
+        ) {
           call.peerConnection.close();
         }
         call.close();
@@ -265,22 +271,22 @@ export function createEmitterPeer(options = {}) {
       if (call.peerConnection) {
         attachPeerConnectionHandlers(call, call.peerConnection);
       }
-      if (typeof onIncomingCall === 'function') {
+      if (typeof onIncomingCall === "function") {
         try {
           onIncomingCall(call);
         } catch (_) {}
       }
-      notifyStatus('streaming', { activeCalls: activeCalls.size });
+      notifyStatus("streaming", { activeCalls: activeCalls.size });
     } catch (answerErr) {
       activeCalls.delete(call);
       notifyError(answerErr);
     }
   });
 
-  peer.on('disconnected', () => {
+  peer.on("disconnected", () => {
     if (destroyed) return;
-    notifyStatus('init', { reconnecting: true });
-    if (!peer.destroyed && typeof peer.reconnect === 'function') {
+    notifyStatus("init", { reconnecting: true });
+    if (!peer.destroyed && typeof peer.reconnect === "function") {
       try {
         peer.reconnect();
       } catch (err) {
@@ -289,14 +295,14 @@ export function createEmitterPeer(options = {}) {
     }
   });
 
-  peer.on('close', () => {
+  peer.on("close", () => {
     activeCalls.clear();
     if (!destroyed) {
-      notifyStatus('init', { closed: true });
+      notifyStatus("init", { closed: true });
     }
   });
 
-  peer.on('error', (err) => {
+  peer.on("error", (err) => {
     notifyError(err);
   });
 
@@ -308,10 +314,21 @@ export function createEmitterPeer(options = {}) {
     const tasks = [];
     for (const call of activeCalls) {
       if (call && call.peerConnection) {
-        tasks.push(applySenderEncodingParams(call.peerConnection, currentBitrateKbps));
+        tasks.push(
+          applySenderEncodingParams(call.peerConnection, currentBitrateKbps)
+        );
       }
     }
     await Promise.allSettled(tasks);
+  };
+
+  const closeCalls = () => {
+    for (const call of activeCalls) {
+      try {
+        call.close();
+      } catch (_) {}
+    }
+    activeCalls.clear();
   };
 
   const destroy = () => {
@@ -334,6 +351,7 @@ export function createEmitterPeer(options = {}) {
     peer,
     destroy,
     setMaxBitrate,
+    closeCalls
   };
 }
 
