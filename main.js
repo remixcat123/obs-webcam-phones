@@ -76,6 +76,7 @@ const appState = {
   fps: 30,
   bitrateKbps: 4000,
   codec: 'auto',
+  codecInfo: null,
   stream: null,
   track: null,
   capabilities: {},
@@ -382,6 +383,20 @@ function renderActiveSensorControls() {
   );
 }
 
+function listCodecs(kind) {
+  try {
+    const Ctor = kind === 'sender'
+      ? (typeof RTCRtpSender !== 'undefined' ? RTCRtpSender : null)
+      : (typeof RTCRtpReceiver !== 'undefined' ? RTCRtpReceiver : null);
+    if (!Ctor || !Ctor.getCapabilities) return null;
+    return Ctor.getCapabilities('video').codecs
+      .filter((c) => !/rtx|red|ulpfec|flexfec/i.test(c.mimeType))
+      .map((c) => c.mimeType + (c.sdpFmtpLine ? ' [' + c.sdpFmtpLine + ']' : ''));
+  } catch (_) {
+    return null;
+  }
+}
+
 function showDiagnostics() {
   const t = appState.track;
   const dump = {
@@ -391,6 +406,9 @@ function showDiagnostics() {
     settings: t && t.getSettings ? t.getSettings() : null,
     desired: t ? getDesiredState(t) : null,
     saved: loadSession().sensors || {},
+    codecInfo: appState.codecInfo,
+    senderCodecs: listCodecs('sender'),
+    receiverCodecs: listCodecs('receiver'),
   };
   let ta = getEl('diag-output');
   if (!ta) {
@@ -639,6 +657,12 @@ function setupEmitterPeer() {
       getPassword: () => appState.roomPassword,
       getStream: () => appState.stream,
       getCodec: () => appState.codec,
+      onCodecResult: (info) => {
+        appState.codecInfo = info;
+        if (info.requested !== 'auto' && !info.applied) {
+          showToast(`No se pudo aplicar ${info.requested}: ${info.reason}`);
+        }
+      },
       bitrateKbps: appState.bitrateKbps,
       peerConfig: getPeerConfig(),
       onIncomingCall: (call) => {

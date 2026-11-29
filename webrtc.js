@@ -105,26 +105,43 @@ export async function replaceActiveVideoTrack(peerConnection, newTrack) {
 }
 
 function applyCodecPreference(pc, codec) {
-  if (!pc || !codec || codec === "auto") return false;
-  if (typeof pc.getTransceivers !== "function") return false;
+  const info = { requested: codec, applied: false, reason: "", videoTransceivers: 0, errors: [] };
+  if (!pc || !codec || codec === "auto") {
+    info.reason = "auto";
+    return info;
+  }
+  if (typeof pc.getTransceivers !== "function") {
+    info.reason = "sin getTransceivers";
+    return info;
+  }
 
   const want = codec === "h264" ? "video/h264" : "video/vp8";
   const sources = [];
   if (typeof RTCRtpSender !== "undefined" && RTCRtpSender.getCapabilities) {
-    sources.push(RTCRtpSender.getCapabilities("video"));
+    sources.push(["sender", RTCRtpSender.getCapabilities("video")]);
   }
   if (typeof RTCRtpReceiver !== "undefined" && RTCRtpReceiver.getCapabilities) {
-    sources.push(RTCRtpReceiver.getCapabilities("video"));
+    sources.push(["receiver", RTCRtpReceiver.getCapabilities("video")]);
   }
 
-  let applied = false;
-  for (const caps of sources) {
+  const videoTransceivers = pc
+    .getTransceivers()
+    .filter((tr) => tr.receiver && tr.receiver.track && tr.receiver.track.kind === "video");
+  info.videoTransceivers = videoTransceivers.length;
+  if (!videoTransceivers.length) {
+    info.reason = "sin transceptor de video";
+    return info;
+  }
+
+  for (const [name, caps] of sources) {
     if (!caps || !Array.isArray(caps.codecs)) continue;
     const wanted = caps.codecs.filter((c) => c.mimeType.toLowerCase() === want);
-    if (!wanted.length) continue;
+    if (!wanted.length) {
+      info.errors.push(`${name}: no ofrece ${want}`);
+      continue;
+    }
 
     if (codec === "h264") {
-      // packetization-mode=1 y perfil baseline primero (mejor compatibilidad)
       const score = (c) => {
         const f = c.sdpFmtpLine || "";
         let s = 0;
@@ -137,19 +154,26 @@ function applyCodecPreference(pc, codec) {
     }
 
     const ordered = [...wanted, ...caps.codecs.filter((c) => !wanted.includes(c))];
-    for (const tr of pc.getTransceivers()) {
-      const kind =
-        (tr.sender && tr.sender.track && tr.sender.track.kind) ||
-        (tr.receiver && tr.receiver.track && tr.receiver.track.kind);
-      if (kind !== "video" || typeof tr.setCodecPreferences !== "function") continue;
+    for (const tr of videoTransceivers) {
+      if (typeof tr.setCodecPreferences !== "function") {
+        info.errors.push("sin setCodecPreferences");
+        continue;
+      }
       try {
         tr.setCodecPreferences(ordered);
-        applied = true;
-      } catch (_) {}
+        info.applied = true;
+      } catch (e) {
+        info.errors.push(`${name}: ${e && e.name ? e.name : "error"}`);
+      }
     }
-    if (applied) break;
+    if (info.applied) {
+      info.reason = `aplicado (${name})`;
+      break;
+    }
   }
-  return applied;
+
+  if (!info.applied) info.reason = info.errors.join("; ") || "desconocido";
+  return info;
 }
 
 export function createEmitterPeer(options = {}) {
@@ -158,6 +182,7 @@ export function createEmitterPeer(options = {}) {
     getPassword = () => "",
     getStream = () => null,
     getCodec = () => "auto",
+    onCodecResult = null,
     bitrateKbps = 4000,
     peerConfig = {},
     onIncomingCall = null,
@@ -318,10 +343,11 @@ export function createEmitterPeer(options = {}) {
     try {
       call.answer(stream);
       if (call.peerConnection) {
-        applyCodecPreference(
+        const codecInfo = applyCodecPreference(
           call.peerConnection,
           typeof getCodec === "function" ? getCodec() : "auto"
         );
+        if (typeof onCodecResult === "function") onCodecResult(codecInfo);
       }
       if (call.peerConnection) {
         attachPeerConnectionHandlers(call, call.peerConnection);
