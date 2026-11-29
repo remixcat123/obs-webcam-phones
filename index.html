@@ -60,6 +60,14 @@
           <label for="bitrate-select">Bitrate Máx. WebRTC</label>
           <select id="bitrate-select"></select>
         </div>
+        <div class="field">
+          <label for="codec-select">Códec de video</label>
+          <select id="codec-select">
+            <option value="auto">Auto (predeterminado)</option>
+            <option value="h264">H.264</option>
+            <option value="vp8">VP8</option>
+          </select>
+        </div>
       </div>
 
       <div class="actions-row">
@@ -93,6 +101,10 @@
           <div class="stat-item">
             <span class="stat-label">Latencia (RTT)</span>
             <span id="stat-rtt" class="stat-value">--</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-label">Códec / Codificador</span>
+            <span id="stat-codec" class="stat-value">--</span>
           </div>
         </div>
       </details>
