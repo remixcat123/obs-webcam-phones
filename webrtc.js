@@ -55,7 +55,8 @@ export async function applySenderEncodingParams(peerConnection, bitrateKbps) {
     const updatedParams = {
       ...params,
       encodings,
-      degradationPreference: 'maintain-framerate',
+      //degradationPreference: 'maintain-framerate',
+      degradationPreference: 'maintain-resolution',
     };
 
     try {
