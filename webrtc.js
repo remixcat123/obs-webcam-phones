@@ -104,7 +104,7 @@ export async function replaceActiveVideoTrack(peerConnection, newTrack) {
   return replaced;
 }
 
-function videoCodecsFromSdp(sdp) {
+export function videoCodecsFromSdp(sdp) {
   if (!sdp) return [];
   let inVideo = false;
   let order = [];
@@ -373,6 +373,7 @@ export function createEmitterPeer(options = {}) {
           pc,
           typeof getCodec === "function" ? getCodec() : "auto"
         );
+        pc.__codecInfo = codecInfo;   // el resultado queda ligado a ESTA conexión
         setTimeout(() => {
           try {
             codecInfo.offerCodecs = videoCodecsFromSdp(pc.remoteDescription && pc.remoteDescription.sdp);
@@ -1005,4 +1006,28 @@ export async function collectWebRtcStats(peerConnection, prevSample = null) {
       framesEncoded: totalFramesEncoded,
     },
   };
+}
+
+export function describeConnection(pc) {
+  const out = { state: pc.connectionState, codecInfo: pc.__codecInfo || null };
+  try {
+    out.currentLocalCodecs = videoCodecsFromSdp(pc.currentLocalDescription && pc.currentLocalDescription.sdp);
+    out.currentRemoteCodecs = videoCodecsFromSdp(pc.currentRemoteDescription && pc.currentRemoteDescription.sdp);
+  } catch (_) {}
+  try {
+    const s = pc.getSenders().find((x) => x.track && x.track.kind === "video");
+    const p = s && s.getParameters();
+    out.senderParamCodecs =
+      p && p.codecs
+        ? p.codecs.map((c) => c.mimeType + (c.sdpFmtpLine ? " [" + c.sdpFmtpLine + "]" : ""))
+        : null;
+  } catch (_) {}
+  try {
+    out.transceivers = pc.getTransceivers().map((t) => ({
+      mid: t.mid,
+      dir: t.direction,
+      cur: t.currentDirection,
+    }));
+  } catch (_) {}
+  return out;
 }
