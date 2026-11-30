@@ -10,6 +10,13 @@ function getPeerConstructor() {
   return null;
 }
 
+export const callLog = [];
+function logCall(msg) {
+  const t = new Date().toISOString().slice(11, 19);
+  callLog.push(`${t} ${msg}`);
+  if (callLog.length > 60) callLog.shift();
+}
+
 function hasValidVideoStream(stream) {
   if (!stream || typeof stream.getVideoTracks !== 'function') {
     return false;
@@ -251,6 +258,7 @@ export function createEmitterPeer(options = {}) {
     applySenderEncodingParams(pc, currentBitrateKbps);
 
     pc.addEventListener("connectionstatechange", () => {
+      logCall(`pc ${pc.connectionState}`);
       if (destroyed) return;
       if (pc.connectionState === "connected") {
         notifyStatus("streaming", { activeCalls: activeCalls.size });
@@ -305,6 +313,7 @@ export function createEmitterPeer(options = {}) {
   });
 
   peer.on("call", (call) => {
+    logCall(`llamada recibida (códec pedido: ${typeof getCodec === "function" ? getCodec() : "auto"})`);
     if (destroyed) {
       try {
         call.close();
@@ -374,10 +383,12 @@ export function createEmitterPeer(options = {}) {
           typeof getCodec === "function" ? getCodec() : "auto"
         );
         pc.__codecInfo = codecInfo;   // el resultado queda ligado a ESTA conexión
+        logCall(`answer: pedido=${codecInfo.requested} aplicado=${codecInfo.applied} (${codecInfo.reason})`);
         setTimeout(() => {
           try {
             codecInfo.offerCodecs = videoCodecsFromSdp(pc.remoteDescription && pc.remoteDescription.sdp);
             codecInfo.answerCodecs = videoCodecsFromSdp(pc.localDescription && pc.localDescription.sdp);
+            logCall(`SDP oferta=[${codecInfo.offerCodecs}] respuesta=[${codecInfo.answerCodecs}]`);
           } catch (_) {}
         }, 1500);
         if (typeof onCodecResult === "function") onCodecResult(codecInfo);
@@ -443,6 +454,19 @@ export function createEmitterPeer(options = {}) {
       } catch (_) {}
     }
     activeCalls.clear();
+    // Una llamada puede haber salido de activeCalls por un "disconnected"
+    // pasajero y seguir viva: se cierran también las que PeerJS conoce.
+    try {
+      const all = peer.connections || {};
+      for (const list of Object.values(all)) {
+        for (const conn of list) {
+          try {
+            conn.close();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    logCall("closeCalls");
   };
 
   const destroy = () => {

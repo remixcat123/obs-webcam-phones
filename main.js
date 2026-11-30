@@ -26,6 +26,8 @@ import {
   replaceActiveVideoTrack,
   startViewerAutoHealing,
   collectWebRtcStats,
+  describeConnection,
+  callLog,
 } from './webrtc.js';
 
 const STORAGE_KEY_PROFILES = 'obs_p2p_webcam_profiles';
@@ -411,12 +413,14 @@ async function showDiagnostics() {
     receiverCodecs: listCodecs('receiver'),
   };
   const connections = [];
+  let closedCount = 0;
   for (const pc of appState.activePeerConnections) {
+    if (pc.connectionState === 'closed') { closedCount += 1; continue; }
     try {
       const m = await collectWebRtcStats(pc, null);
       connections.push({
-        state: pc.connectionState,
-        codec: m.codecLabel,
+        ...describeConnection(pc),
+        statsCodec: m.codecLabel,
         limit: m.limitReason,
         resolution: m.resolution,
         fps: m.fps,
@@ -424,6 +428,15 @@ async function showDiagnostics() {
     } catch (_) {}
   }
   dump.connections = connections;
+  dump.closedConnections = closedCount;
+  dump.knownByPeerJS = (() => {
+    try {
+      const ctrl = appState.emitterPeerController;
+      const all = (ctrl && ctrl.peer && ctrl.peer.connections) || {};
+      return Object.values(all).reduce((n, list) => n + list.length, 0);
+    } catch (_) { return null; }
+  })();
+  dump.callLog = callLog.slice();
   let ta = getEl('diag-output');
   if (!ta) {
     ta = document.createElement('textarea');
@@ -632,6 +645,9 @@ async function initializeOrSwitchCamera(options = {}) {
 }
 
 function registerPeerConnection(pc) {
+  for (const old of [...appState.activePeerConnections]) {
+    if (old.connectionState === 'closed') appState.activePeerConnections.delete(old);
+  }
   if (!pc || appState.activePeerConnections.has(pc)) return;
   appState.activePeerConnections.add(pc);
   applySenderEncodingParams(pc, appState.bitrateKbps);
