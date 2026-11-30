@@ -135,6 +135,100 @@ export function videoCodecsFromSdp(sdp) {
   ];
 }
 
+// Recorta la sección de video de una oferta SDP para que solo quede el códec pedido
+// (más sus RTX). Quien responde envía con el códec que ocupa el primer lugar en la
+// OFERTA, así que cambiar solo la respuesta no basta.
+export function restrictOfferToCodec(sdp, codec) {
+  const result = { sdp, changed: false, kept: [], reason: "" };
+  const want = codec === "h264" ? "H264" : codec === "vp8" ? "VP8" : null;
+  if (!want || typeof sdp !== "string" || !sdp) {
+    result.reason = "sin códec o sin SDP";
+    return result;
+  }
+
+  const eol = sdp.includes("\r\n") ? "\r\n" : "\n";
+  const lines = sdp.split(/\r?\n/);
+
+  let start = -1;
+  let end = lines.length;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].startsWith("m=")) {
+      if (start >= 0) {
+        end = i;
+        break;
+      }
+      if (lines[i].startsWith("m=video")) start = i;
+    }
+  }
+  if (start < 0) {
+    result.reason = "la oferta no tiene m=video";
+    return result;
+  }
+
+  const section = lines.slice(start, end);
+  const pts = {};
+  for (const l of section) {
+    let m = /^a=rtpmap:(\d+) ([^/\s]+)/.exec(l);
+    if (m) {
+      pts[m[1]] = pts[m[1]] || {};
+      pts[m[1]].name = m[2].toUpperCase();
+    }
+    m = /^a=fmtp:(\d+) (.*)$/.exec(l);
+    if (m) {
+      pts[m[1]] = pts[m[1]] || {};
+      pts[m[1]].fmtp = m[2];
+    }
+  }
+
+  const mParts = section[0].split(" ");
+  const header = mParts.slice(0, 3);
+  const order = mParts.slice(3);
+
+  const keep = new Set(order.filter((pt) => pts[pt] && pts[pt].name === want));
+  if (!keep.size) {
+    result.reason = `la oferta no incluye ${want}`;
+    return result;
+  }
+  for (const pt of order) {
+    if (pts[pt] && pts[pt].name === "RTX") {
+      const a = /apt=(\d+)/.exec(pts[pt].fmtp || "");
+      if (a && keep.has(a[1])) keep.add(pt);
+    }
+  }
+
+  const score = (pt) => {
+    const f = (pts[pt] && pts[pt].fmtp) || "";
+    let s = 0;
+    if (/packetization-mode=1/.test(f)) s += 2;
+    if (/profile-level-id=42e0/i.test(f)) s += 2;
+    else if (/profile-level-id=42/i.test(f)) s += 1;
+    return -s;
+  };
+  const primary = order.filter((pt) => keep.has(pt) && pts[pt].name === want);
+  if (want === "H264") primary.sort((a, b) => score(a) - score(b));
+  const rtx = order.filter((pt) => keep.has(pt) && pts[pt].name === "RTX");
+  const finalOrder = [...primary, ...rtx];
+  const drop = new Set(order.filter((pt) => !keep.has(pt)));
+
+  const newSection = [];
+  for (let i = 0; i < section.length; i += 1) {
+    const l = section[i];
+    if (i === 0) {
+      newSection.push(`${header.join(" ")} ${finalOrder.join(" ")}`);
+      continue;
+    }
+    const m = /^a=(?:rtpmap|fmtp|rtcp-fb):(\d+)\s/.exec(l);
+    if (m && drop.has(m[1])) continue;
+    newSection.push(l);
+  }
+
+  result.sdp = [...lines.slice(0, start), ...newSection, ...lines.slice(end)].join(eol);
+  result.changed = true;
+  result.kept = primary.map((pt) => `${pts[pt].name}#${pt}`);
+  result.reason = "oferta recortada";
+  return result;
+}
+
 function applyCodecPreference(pc, codec) {
   const info = { requested: codec, applied: false, reason: "", videoTransceivers: 0, errors: [], offerCodecs: [], answerCodecs: [] };
   if (!pc || !codec || codec === "auto") {
@@ -374,6 +468,30 @@ export function createEmitterPeer(options = {}) {
 
     bindCallLifecycle(call);
 
+    // Recorta la oferta entrante al códec elegido ANTES de responder.
+    // Usa una propiedad interna de PeerJS (call.options._payload.sdp), por eso va protegido.
+    let offerRestriction = null;
+    try {
+      const wantedCodec = typeof getCodec === "function" ? getCodec() : "auto";
+      const payload = call && call.options && call.options._payload;
+      if (wantedCodec !== "auto" && payload && payload.sdp) {
+        const offerObj = payload.sdp;
+        const offerText = typeof offerObj === "string" ? offerObj : offerObj.sdp;
+        const res = restrictOfferToCodec(offerText, wantedCodec);
+        offerRestriction = { changed: res.changed, kept: res.kept, reason: res.reason };
+        if (res.changed) {
+          payload.sdp = typeof offerObj === "string" ? res.sdp : { ...offerObj, sdp: res.sdp };
+        }
+        logCall(`oferta: ${res.reason} ${res.kept.join(",")}`);
+      } else if (wantedCodec !== "auto") {
+        offerRestriction = { changed: false, kept: [], reason: "sin _payload.sdp en la llamada" };
+        logCall("oferta: no se pudo acceder al SDP entrante");
+      }
+    } catch (e) {
+      offerRestriction = { changed: false, kept: [], reason: `error: ${e && e.message}` };
+      logCall(`oferta: error ${e && e.message}`);
+    }
+
     try {
       call.answer(stream);
       if (call.peerConnection) {
@@ -382,6 +500,7 @@ export function createEmitterPeer(options = {}) {
           pc,
           typeof getCodec === "function" ? getCodec() : "auto"
         );
+        codecInfo.offerRestriction = offerRestriction;
         pc.__codecInfo = codecInfo;   // el resultado queda ligado a ESTA conexión
         logCall(`answer: pedido=${codecInfo.requested} aplicado=${codecInfo.applied} (${codecInfo.reason})`);
         setTimeout(() => {
