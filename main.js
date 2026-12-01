@@ -85,6 +85,7 @@ const appState = {
   fps: 30,
   bitrateKbps: 4000,
   codec: 'auto',
+  powerSaver: false,
   codecInfo: null,
   stream: null,
   track: null,
@@ -190,6 +191,39 @@ function updateWakeLockBadge(active) {
     badge.textContent = 'WakeLock: Inactivo';
   } else {
     badge.textContent = 'WakeLock: No soportado';
+  }
+}
+
+// Modo ahorro: desconecta el video local (deja de reproducirlo y pintarlo) y deja el
+// monitor de métricas parado. La captura y la transmisión siguen funcionando igual.
+function applyPowerSaver() {
+  const on = Boolean(appState.powerSaver);
+
+  const container = getEl('preview-container');
+  if (container) container.classList.toggle('preview-container--saver', on);
+
+  const note = getEl('preview-off-note');
+  if (note) note.classList.toggle('hidden', !on);
+
+  const video = getEl('local-video');
+  if (video) {
+    if (on) {
+      try { video.pause(); } catch (_) {}
+      video.srcObject = null;
+    } else if (appState.stream) {
+      video.srcObject = appState.stream;
+      const p = video.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+  }
+
+  const details = getEl('stats-details');
+  if (details) {
+    details.classList.toggle('stats-off', on);
+    if (on) {
+      details.open = false;
+      stopStatsMonitor();
+    }
   }
 }
 
@@ -572,7 +606,7 @@ async function initializeOrSwitchCamera(options = {}) {
     }
 
     const localVideo = getEl('local-video');
-    if (localVideo) {
+    if (localVideo && !appState.powerSaver) {
       localVideo.srcObject = appState.stream;
       try {
         await localVideo.play();
@@ -864,6 +898,20 @@ function bindEmitterEvents() {
     });
   }
 
+  const saverToggle = getEl('saver-toggle');
+  if (saverToggle) {
+    saverToggle.addEventListener('change', () => {
+      appState.powerSaver = saverToggle.checked;
+      saveSession({ powerSaver: appState.powerSaver });
+      applyPowerSaver();
+      showToast(
+        appState.powerSaver
+          ? 'Modo ahorro activado: sin preview ni monitor.'
+          : 'Modo ahorro desactivado.'
+      );
+    });
+  }
+
   const codecSelect = getEl('codec-select');
   if (codecSelect) {
     codecSelect.addEventListener('change', () => {
@@ -941,7 +989,20 @@ function bindEmitterEvents() {
 
   const statsDetails = getEl('stats-details');
   if (statsDetails) {
+    const statsSummary = statsDetails.querySelector('summary');
+    if (statsSummary) {
+      statsSummary.addEventListener('click', (e) => {
+        if (appState.powerSaver) {
+          e.preventDefault();
+          showToast('Monitor apagado por el modo ahorro. Desactívalo para verlo.');
+        }
+      });
+    }
     statsDetails.addEventListener('toggle', () => {
+      if (statsDetails.open && appState.powerSaver) {
+        statsDetails.open = false;
+        return;
+      }
       if (statsDetails.open) {
         startStatsMonitor();
       } else {
@@ -1327,6 +1388,7 @@ export async function initApp() {
   appState.fps = s.fps || appState.fps;
   appState.bitrateKbps = s.bitrateKbps || appState.bitrateKbps;
   appState.codec = s.codec || 'auto';
+  appState.powerSaver = Boolean(s.powerSaver);
   appState.selectedDeviceId = s.deviceId || '';
   
   const roomIdInput = getEl('room-id-input');
@@ -1339,6 +1401,9 @@ export async function initApp() {
   populateFormatSelectors();
   const codecSel = getEl('codec-select');
   if (codecSel) codecSel.value = appState.codec;
+  const saverToggleInit = getEl('saver-toggle');
+  if (saverToggleInit) saverToggleInit.checked = appState.powerSaver;
+  applyPowerSaver();
   refreshProfileSelectOptions();
   bindEmitterEvents();
 

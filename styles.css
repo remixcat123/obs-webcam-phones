@@ -468,3 +468,51 @@ button[type="submit"]:hover:not(:disabled),
   transform: translate(-50%, 0);
   pointer-events: auto;
 }
+
+/* Modo ahorro: sin preview ni monitor */
+.switch-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  align-self: flex-start;
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.switch-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.preview-panel .preview-container.preview-container--saver {
+  aspect-ratio: auto;
+  max-width: none;
+  max-height: none;
+  min-height: 96px;
+}
+
+.preview-container--saver #local-video {
+  display: none;
+}
+
+.preview-off-note {
+  padding: 36px 16px 12px;
+  text-align: center;
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+}
+
+#stats-details.stats-off summary {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+#stats-details.stats-off summary::after {
+  content: " · apagado (modo ahorro)";
+  font-weight: 400;
+  color: var(--text-secondary);
+}

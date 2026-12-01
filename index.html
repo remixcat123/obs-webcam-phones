@@ -36,8 +36,13 @@
     </header>
 
     <section class="panel preview-panel">
+      <label class="switch-row" for="saver-toggle">
+        <input id="saver-toggle" type="checkbox" />
+        <span>Modo ahorro: apagar preview y monitor</span>
+      </label>
       <div id="preview-container" class="preview-container preview-container--landscape" data-orientation="16:9">
         <video id="local-video" muted playsinline></video>
+        <div id="preview-off-note" class="preview-off-note hidden">Preview apagada para ahorrar recursos. La transmisión sigue activa.</div>
         <div class="preview-overlays">
           <span id="preview-format-badge" class="overlay-badge">--</span>
           <span id="wakelock-badge" class="overlay-badge">WakeLock: --</span>
