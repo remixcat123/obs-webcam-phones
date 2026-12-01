@@ -174,6 +174,188 @@ export function clampAndStepValue(value, min, max, step = 1) {
   return clamped;
 }
 
+// ===== Opciones según la cámara =====
+// Devuelve solo las resoluciones y FPS que la cámara activa declara poder entregar.
+// Si la cámara no informa límites (o el navegador no soporta getCapabilities), no oculta nada.
+export function getSupportedMediaPresets(capabilities) {
+  const all = getMediaPresets();
+  const caps = capabilities && typeof capabilities === 'object' ? capabilities : {};
+  const maxOf = (c) =>
+    c && typeof c === 'object' && Number.isFinite(c.max) && c.max > 0 ? c.max : null;
+
+  const capW = maxOf(caps.width);
+  const capH = maxOf(caps.height);
+  const capFps = maxOf(caps.frameRate);
+
+  let resolutions = all.resolutions;
+  if (capW && capH) {
+    // Se compara lado largo con lado largo y corto con corto, porque la misma cámara
+    // puede entregar 1280x720 o 720x1280 según la orientación elegida.
+    const longMax = Math.max(capW, capH);
+    const shortMax = Math.min(capW, capH);
+    resolutions = all.resolutions.filter(
+      (p) => Math.max(p.width, p.height) <= longMax && Math.min(p.width, p.height) <= shortMax
+    );
+    if (resolutions.length === 0) {
+      resolutions = all.resolutions.slice(0, 2); // 480p en ambas orientaciones
+    }
+  }
+
+  let fpsList = all.fpsList;
+  if (capFps) {
+    fpsList = all.fpsList.filter((f) => f <= capFps + 0.5);
+    if (fpsList.length === 0) {
+      fpsList = [all.fpsList[0]];
+    }
+  }
+
+  return {
+    resolutions: resolutions.map((r) => ({ ...r })),
+    fpsList: [...fpsList],
+    bitrateList: [...all.bitrateList],
+    hidden: {
+      resolutions: all.resolutions.filter((r) => !resolutions.some((s) => s.id === r.id)).map((r) => r.id),
+      fps: all.fpsList.filter((f) => !fpsList.includes(f)),
+    },
+  };
+}
+
+// Si la resolución elegida ya no está disponible, busca la más cercana sin pasarse
+// y en la misma orientación.
+export function pickSupportedResolutionId(currentId, supportedResolutions) {
+  const list = Array.isArray(supportedResolutions) ? supportedResolutions : [];
+  if (list.length === 0) return currentId;
+  if (list.some((r) => r.id === currentId)) return currentId;
+
+  const current = RESOLUTION_PRESETS.find((r) => r.id === currentId);
+  if (!current) {
+    return (list.find((r) => r.id === '720p-16x9') || list[0]).id;
+  }
+
+  const sameOrientation = list.filter((r) => r.orientation === current.orientation);
+  const pool = sameOrientation.length > 0 ? sameOrientation : list;
+  const pixels = (r) => r.width * r.height;
+  const target = pixels(current);
+
+  const below = pool.filter((r) => pixels(r) <= target).sort((a, b) => pixels(b) - pixels(a));
+  if (below.length > 0) return below[0].id;
+  return pool.slice().sort((a, b) => pixels(a) - pixels(b))[0].id;
+}
+
+export function pickSupportedFps(currentFps, supportedFps) {
+  const list = Array.isArray(supportedFps) ? supportedFps : [];
+  if (list.length === 0) return currentFps;
+  if (list.includes(currentFps)) return currentFps;
+  const below = list.filter((f) => f <= currentFps).sort((a, b) => b - a);
+  return below.length > 0 ? below[0] : Math.min(...list);
+}
+
+// ===== Perfiles =====
+export const CODEC_OPTIONS = ['auto', 'h264', 'vp8'];
+
+// Un único normalizador para perfiles guardados, importados y recién creados.
+// codec, deviceId y deviceLabel quedan en null si el perfil no los tiene (perfiles antiguos),
+// para que al aplicarlo NO cambien el códec ni la cámara actuales.
+export function normalizeProfile(item, index = 0, fallbackPrefix = 'Perfil guardado') {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+
+  const text = (v) => (typeof v === 'string' ? v.trim() : '');
+  const positive = (v, fallback) =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
+
+  const sensorValues = {};
+  if (item.sensorValues && typeof item.sensorValues === 'object') {
+    for (const [k, v] of Object.entries(item.sensorValues)) {
+      if (k === '__proto__') continue;
+      if (typeof v === 'number' && Number.isFinite(v)) sensorValues[k] = v;
+    }
+  }
+
+  const modeValues = {};
+  if (item.modeValues && typeof item.modeValues === 'object') {
+    for (const [k, v] of Object.entries(item.modeValues)) {
+      if (k === '__proto__') continue;
+      if (typeof v === 'string' && v.trim() !== '') modeValues[k] = v;
+    }
+  }
+
+  return {
+    name: text(item.name) || `${fallbackPrefix} ${index + 1}`,
+    createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+    resolutionId: RESOLUTION_PRESETS.some((r) => r.id === item.resolutionId)
+      ? item.resolutionId
+      : '720p-16x9',
+    fps: positive(item.fps, 30),
+    bitrateKbps: positive(item.bitrateKbps, 4000),
+    codec: CODEC_OPTIONS.includes(item.codec) ? item.codec : null,
+    deviceId: text(item.deviceId) || null,
+    deviceLabel: text(item.deviceLabel) || null,
+    sensorValues,
+    modeValues,
+  };
+}
+
+// Toma el estado de los sensores y devuelve lo que vale la pena guardar en un perfil.
+// Un valor manual (ISO, tiempo de exposición, temperatura, distancia de enfoque) solo se guarda
+// si su modo está en "manual"; en automático Chrome informa 0 y se guardaría basura.
+// `groups` es SENSOR_GROUPS de camera.js: { exposureMode: ['exposureTime','iso'], ... }
+export function collectProfileSensorState({ capabilities, state, groups, excluded } = {}) {
+  const caps = capabilities && typeof capabilities === 'object' ? capabilities : {};
+  const st = state && typeof state === 'object' ? state : {};
+  const exclude = excluded instanceof Set ? excluded : new Set(Array.isArray(excluded) ? excluded : []);
+
+  const governingMode = {};
+  for (const [mode, keys] of Object.entries(groups || {})) {
+    keys.forEach((k) => {
+      governingMode[k] = mode;
+    });
+  }
+
+  const sensorValues = {};
+  const modeValues = {};
+
+  for (const [key, cap] of Object.entries(caps)) {
+    if (exclude.has(key)) continue;
+
+    if (Array.isArray(cap)) {
+      const v = st[key];
+      if (typeof v === 'string' && cap.includes(v)) modeValues[key] = v; // descarta "none"
+      continue;
+    }
+
+    if (cap && typeof cap === 'object' && typeof cap.min === 'number' && typeof cap.max === 'number') {
+      const v = st[key];
+      if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+      const mode = governingMode[key];
+      if (mode && Array.isArray(caps[mode]) && st[mode] !== 'manual') continue;
+      sensorValues[key] = v;
+    }
+  }
+
+  return { sensorValues, modeValues };
+}
+
+// Al aplicar un perfil en otro teléfono o navegador, el deviceId no coincide:
+// primero se busca por identificador, luego por nombre, y si no hay nada se mantiene la actual.
+export function resolveProfileDevice(profile, devices, currentDeviceId = '') {
+  const list = Array.isArray(devices) ? devices : [];
+  const keep = { deviceId: currentDeviceId || '', matchedBy: 'ninguna' };
+  if (!profile) return keep;
+
+  if (profile.deviceId) {
+    const byId = list.find((d) => d && d.deviceId === profile.deviceId);
+    if (byId) return { deviceId: byId.deviceId, matchedBy: 'id' };
+  }
+  if (profile.deviceLabel) {
+    const wanted = String(profile.deviceLabel).trim().toLowerCase();
+    const byLabel = list.find(
+      (d) => d && d.deviceId && String(d.label || '').trim().toLowerCase() === wanted
+    );
+    if (byLabel) return { deviceId: byLabel.deviceId, matchedBy: 'nombre' };
+  }
+  return profile.deviceId || profile.deviceLabel ? keep : { ...keep, matchedBy: 'sin-dato' };
+}
+
 const SESSION_KEY = 'obs_p2p_session_v1';
 let sessionTimer = null;
 let pendingPatch = {};

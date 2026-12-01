@@ -5,6 +5,12 @@ import {
   buildObsViewerUrl,
   getPeerConfig,
   getMediaPresets,
+  getSupportedMediaPresets,
+  pickSupportedResolutionId,
+  pickSupportedFps,
+  normalizeProfile,
+  collectProfileSensorState,
+  resolveProfileDevice,
   clampAndStepValue,
   loadSession,
   saveSession,
@@ -19,6 +25,7 @@ import {
   queueSensorPatch,
   reapplyDesiredState,
   restoreSensorState,
+  SENSOR_GROUPS,
 } from './camera.js';
 import {
   createEmitterPeer,
@@ -146,30 +153,8 @@ function loadProfilesFromLocalStorage() {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed
-      .filter((item) => item && typeof item === 'object')
-      .map((item, idx) => ({
-        name:
-          typeof item.name === 'string' && item.name.trim() !== ''
-            ? item.name.trim()
-            : `Perfil guardado ${idx + 1}`,
-        createdAt:
-          typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
-        resolutionId:
-          typeof item.resolutionId === 'string' ? item.resolutionId : '720p-16x9',
-        fps: typeof item.fps === 'number' && Number.isFinite(item.fps) ? item.fps : 30,
-        bitrateKbps:
-          typeof item.bitrateKbps === 'number' && Number.isFinite(item.bitrateKbps)
-            ? item.bitrateKbps
-            : 4000,
-        sensorValues:
-          item.sensorValues && typeof item.sensorValues === 'object'
-            ? { ...item.sensorValues }
-            : {},
-        modeValues:
-          item.modeValues && typeof item.modeValues === 'object'
-            ? { ...item.modeValues }
-            : {},
-      }));
+      .map((item, idx) => normalizeProfile(item, idx, 'Perfil guardado'))
+      .filter(Boolean);
   } catch (_) {
     return [];
   }
@@ -247,8 +232,8 @@ function updatePreviewFormatBadge() {
   }
 }
 
-function populateFormatSelectors() {
-  const presets = getMediaPresets();
+function populateFormatSelectors(presetsOverride) {
+  const presets = presetsOverride || getSupportedMediaPresets(appState.capabilities);
   const resSelect = getEl('resolution-select');
   const fpsSelect = getEl('fps-select');
   const bitrateSelect = getEl('bitrate-select');
@@ -291,6 +276,44 @@ function populateFormatSelectors() {
       bitrateSelect.appendChild(opt);
     });
   }
+}
+
+// Vuelve a llenar los selectores con lo que la cámara activa soporta y corrige la
+// elección guardada si ya no es válida (por ejemplo 60 fps en una cámara de 30).
+function refreshFormatOptionsForCamera() {
+  const supported = getSupportedMediaPresets(appState.capabilities);
+  const nextResolutionId = pickSupportedResolutionId(appState.resolutionId, supported.resolutions);
+  const nextFps = pickSupportedFps(appState.fps, supported.fpsList);
+
+  const notes = [];
+  if (nextResolutionId !== appState.resolutionId) {
+    const found = supported.resolutions.find((r) => r.id === nextResolutionId);
+    notes.push(`resolución ${found ? found.label : nextResolutionId}`);
+    appState.resolutionId = nextResolutionId;
+  }
+  if (nextFps !== appState.fps) {
+    notes.push(`${nextFps} fps`);
+    appState.fps = nextFps;
+  }
+  if (notes.length > 0) {
+    saveSession({ resolutionId: appState.resolutionId, fps: appState.fps });
+  }
+
+  populateFormatSelectors(supported);
+
+  if (notes.length > 0) {
+    showToast(`Esta cámara no admite lo guardado. Ajustado a: ${notes.join(' y ')}.`, 4200);
+  }
+  return { supported, notes };
+}
+
+function currentCameraLabel() {
+  if (appState.track && typeof appState.track.label === 'string' && appState.track.label.trim() !== '') {
+    return appState.track.label.trim();
+  }
+  const sel = getEl('camera-select');
+  const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+  return opt && typeof opt.textContent === 'string' ? opt.textContent.trim() : '';
 }
 
 function findPreferredBackCameraDeviceId(devices) {
@@ -450,42 +473,6 @@ async function showDiagnostics() {
   ta.select();
 }
 
-function collectCurrentNumericSensorValues() {
-  const values = {};
-  if (!appState.capabilities || typeof appState.capabilities !== 'object') {
-    return values;
-  }
-  const viewState = sensorViewState();
-  for (const [key, cap] of Object.entries(appState.capabilities)) {
-    if (EXCLUDED_SENSOR_KEYS.has(key)) continue;
-    if (!cap || typeof cap !== 'object') continue;
-    if (typeof cap.min !== 'number' || typeof cap.max !== 'number') continue;
-    const val = viewState[key];
-    if (typeof val === 'number' && Number.isFinite(val)) {
-      values[key] = val;
-    }
-  }
-  return values;
-}
-
-function collectCurrentModeValues() {
-  const modes = {};
-  if (!appState.capabilities || typeof appState.capabilities !== 'object') {
-    return modes;
-  }
-  const viewState = sensorViewState();
-  for (const [key, cap] of Object.entries(appState.capabilities)) {
-    if (EXCLUDED_SENSOR_KEYS.has(key)) continue;
-    if (Array.isArray(cap) && cap.length > 0) {
-      const val = viewState[key];
-      if (typeof val === 'string' && val.trim() !== '') {
-        modes[key] = val;
-      }
-    }
-  }
-  return modes;
-}
-
 function refreshProfileSelectOptions(selectedName = '') {
   const select = getEl('profile-select');
   if (!select) return;
@@ -502,7 +489,11 @@ function refreshProfileSelectOptions(selectedName = '') {
   appState.profiles.forEach((profile, index) => {
     const opt = document.createElement('option');
     opt.value = String(index);
-    opt.textContent = profile.name || `Perfil ${index + 1}`;
+    const resShort = String(profile.resolutionId || '').split('-')[0];
+    const codecShort = profile.codec
+      ? ` · ${profile.codec === 'h264' ? 'H.264' : profile.codec === 'vp8' ? 'VP8' : 'Auto'}`
+      : '';
+    opt.textContent = `${profile.name || `Perfil ${index + 1}`} (${resShort} · ${profile.fps} fps${codecShort})`;
     if (selectedName && profile.name === selectedName) {
       opt.selected = true;
     }
@@ -565,13 +556,14 @@ async function initializeOrSwitchCamera(options = {}) {
     }
     appState.capabilities = opened.capabilities || {};
     appState.settings = opened.settings || {};
+    refreshFormatOptionsForCamera();
 
     const devId = appState.settings.deviceId || '';
     const saved = (loadSession().sensors || {})[devId] || {};
     const restored = await restoreSensorState(appState.track, saved);
     if (restored && restored.settings) appState.settings = restored.settings;
     const cont = getEl('sensor-controls-container');
-    if (cont) cont.innerHTML = '';//podre un comentario yo aqui
+    if (cont) cont.innerHTML = '';
 
     if (typeof appState.settings.deviceId === 'string' && appState.settings.deviceId) {
       appState.selectedDeviceId = appState.settings.deviceId;
@@ -1021,12 +1013,21 @@ function bindEmitterEvents() {
     saveProfileBtn.addEventListener('click', () => {
       const rawName = profileNameInput ? profileNameInput.value.trim() : '';
       const name = rawName || `Perfil ${appState.profiles.length + 1}`;
+      const sensorState = collectProfileSensorState({
+        capabilities: appState.capabilities,
+        state: sensorViewState(),
+        groups: SENSOR_GROUPS,
+        excluded: EXCLUDED_SENSOR_KEYS,
+      });
       const snapshot = buildCurrentProfileSnapshot(name, {
         resolutionId: appState.resolutionId,
         fps: appState.fps,
         bitrateKbps: appState.bitrateKbps,
-        sensorValues: collectCurrentNumericSensorValues(),
-        modeValues: collectCurrentModeValues(),
+        codec: appState.codec,
+        deviceId: appState.selectedDeviceId,
+        deviceLabel: currentCameraLabel(),
+        sensorValues: sensorState.sensorValues,
+        modeValues: sensorState.modeValues,
       });
       const existingIdx = appState.profiles.findIndex((p) => p.name === name);
       if (existingIdx >= 0) {
@@ -1049,6 +1050,15 @@ function bindEmitterEvents() {
       if (!profile) {
         showToast('Selecciona un perfil de la lista.');
         return;
+      }
+
+      const notes = [];
+      let codecChanged = false;
+      if (profile.codec && profile.codec !== appState.codec) {
+        appState.codec = profile.codec;
+        codecChanged = true;
+        const codecSel = getEl('codec-select');
+        if (codecSel) codecSel.value = appState.codec;
       }
 
       if (typeof profile.resolutionId === 'string' && profile.resolutionId) {
@@ -1077,11 +1087,24 @@ function bindEmitterEvents() {
         resolutionId: appState.resolutionId,
         fps: appState.fps,
         bitrateKbps: appState.bitrateKbps,
+        codec: appState.codec,
       });
 
+      // Cámara del perfil: por identificador, luego por nombre; si no está, se mantiene la actual
+      let targetDeviceId = appState.selectedDeviceId;
+      if (profile.deviceId || profile.deviceLabel) {
+        const devices = await listVideoInputs();
+        const target = resolveProfileDevice(profile, devices, appState.selectedDeviceId);
+        targetDeviceId = target.deviceId || appState.selectedDeviceId;
+        if (target.matchedBy === 'ninguna') {
+          notes.push('la cámara del perfil no está disponible, se mantuvo la actual');
+        }
+      }
+      const cameraChanged = targetDeviceId !== appState.selectedDeviceId;
+
       await initializeOrSwitchCamera({
-        resetFresh: false,
-        preferredDeviceId: appState.selectedDeviceId,
+        resetFresh: cameraChanged,
+        preferredDeviceId: targetDeviceId,
         allowRearFallback: false,
       });
 
@@ -1095,7 +1118,15 @@ function bindEmitterEvents() {
       appState.settings = readBack.settings || appState.settings;
       renderActiveSensorControls();
 
-      showToast(`Perfil "${profile.name}" aplicado (${result.appliedCount} parámetros).`);
+      // Un cambio de códec exige una conexión nueva: el receptor reconecta solo
+      if (codecChanged) {
+        const ctrl = appState.emitterPeerController;
+        if (ctrl && typeof ctrl.closeCalls === 'function') ctrl.closeCalls();
+        notes.push('códec cambiado, el receptor se reconectará');
+      }
+
+      const extra = notes.length > 0 ? ` (${notes.join('; ')})` : '';
+      showToast(`Perfil "${profile.name}" aplicado, ${result.appliedCount} parámetros${extra}.`, 4200);
     });
   }
 
@@ -1498,24 +1529,17 @@ export function renderSensorControls(
 }
 
 export function buildCurrentProfileSnapshot(profileName, state = {}) {
+  const s = state && typeof state === 'object' ? state : {};
   const safeName =
     typeof profileName === 'string' && profileName.trim() !== ''
       ? profileName.trim()
       : 'Perfil sin nombre';
-  const s = state && typeof state === 'object' ? state : {};
 
-  return {
-    name: safeName,
-    createdAt: new Date().toISOString(),
-    resolutionId: typeof s.resolutionId === 'string' ? s.resolutionId : '720p-16x9',
-    fps: typeof s.fps === 'number' && Number.isFinite(s.fps) ? s.fps : 30,
-    bitrateKbps:
-      typeof s.bitrateKbps === 'number' && Number.isFinite(s.bitrateKbps) ? s.bitrateKbps : 4000,
-    sensorValues:
-      s.sensorValues && typeof s.sensorValues === 'object' ? { ...s.sensorValues } : {},
-    modeValues:
-      s.modeValues && typeof s.modeValues === 'object' ? { ...s.modeValues } : {},
-  };
+  return normalizeProfile(
+    { ...s, name: safeName, createdAt: new Date().toISOString() },
+    0,
+    'Perfil sin nombre'
+  );
 }
 
 export async function applyProfileToActiveCamera(profile) {
@@ -1575,30 +1599,8 @@ export function importProfilesFromJsonFile(file) {
           : [];
 
         const normalized = rawProfiles
-          .filter((item) => item && typeof item === 'object')
-          .map((item, idx) => ({
-            name:
-              typeof item.name === 'string' && item.name.trim() !== ''
-                ? item.name.trim()
-                : `Perfil importado ${idx + 1}`,
-            createdAt:
-              typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
-            resolutionId:
-              typeof item.resolutionId === 'string' ? item.resolutionId : '720p-16x9',
-            fps: typeof item.fps === 'number' && Number.isFinite(item.fps) ? item.fps : 30,
-            bitrateKbps:
-              typeof item.bitrateKbps === 'number' && Number.isFinite(item.bitrateKbps)
-                ? item.bitrateKbps
-                : 4000,
-            sensorValues:
-              item.sensorValues && typeof item.sensorValues === 'object'
-                ? { ...item.sensorValues }
-                : {},
-            modeValues:
-              item.modeValues && typeof item.modeValues === 'object'
-                ? { ...item.modeValues }
-                : {},
-          }));
+          .map((item, idx) => normalizeProfile(item, idx, 'Perfil importado'))
+          .filter(Boolean);
 
         resolve(normalized);
       } catch (err) {

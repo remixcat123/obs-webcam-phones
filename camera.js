@@ -1,22 +1,5 @@
 import { clampAndStepValue } from './config.js';
 
-const trackQueues = new WeakMap();
-
-function getOrCreateTrackQueue(track) {
-  let queueState = trackQueues.get(track);
-  if (!queueState) {
-    queueState = {
-      inFlight: null,
-      pendingPatch: null,
-      pendingWaiters: [],
-      throttleTimer: null,
-      lastDispatchTime: 0,
-    };
-    trackQueues.set(track, queueState);
-  }
-  return queueState;
-}
-
 function buildVideoConstraintCandidate(options = {}, tier = 0, hasExplicitDevice = false) {
   const { deviceId, width, height, fps } = options;
   const video = {};
@@ -54,40 +37,6 @@ function buildVideoConstraintCandidate(options = {}, tier = 0, hasExplicitDevice
   }
 
   return Object.keys(video).length > 0 ? video : true;
-}
-
-function sanitizeConstraintPatchForTrack(track, patch) {
-  if (!patch || typeof patch !== 'object') {
-    return {};
-  }
-
-  const caps =
-    typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
-  const cleaned = {};
-
-  for (const [key, rawValue] of Object.entries(patch)) {
-    if (rawValue === undefined) continue;
-
-    if (typeof rawValue === 'number' && caps && typeof caps[key] === 'object' && caps[key] !== null) {
-      const hasMin = typeof caps[key].min === 'number';
-      const hasMax = typeof caps[key].max === 'number';
-      const step = typeof caps[key].step === 'number' && caps[key].step > 0 ? caps[key].step : 1;
-
-      if (hasMin || hasMax) {
-        cleaned[key] = clampAndStepValue(
-          rawValue,
-          hasMin ? caps[key].min : -Infinity,
-          hasMax ? caps[key].max : Infinity,
-          step
-        );
-        continue;
-      }
-    }
-
-    cleaned[key] = rawValue;
-  }
-
-  return cleaned;
 }
 
 export async function listVideoInputs() {
@@ -403,113 +352,6 @@ async function flushSensorQueue(track, q) {
   q.last = Date.now();
   waiters.forEach((w) => w(result));
   if (Object.keys(q.pending).length) scheduleSensorFlush(track, q);
-}
-
-export async function syncAutoToManualConstraint(
-  track,
-  capabilityKey,
-  manualModeKey,
-  manualValue
-) {
-  if (!track) {
-    return { settings: {}, syncedValue: undefined };
-  }
-
-  if (manualModeKey && typeof track.applyConstraints === 'function') {
-    const modePatch = { [manualModeKey]: 'manual' };
-    try {
-      await track.applyConstraints({ advanced: [modePatch] });
-    } catch (_) {
-      try {
-        await track.applyConstraints(modePatch);
-      } catch (err) {
-        throw err;
-      }
-    }
-  }
-
-  let { settings } = readTrackCapabilitiesAndSettings(track);
-  let syncedValue =
-    capabilityKey && typeof settings[capabilityKey] === 'number'
-      ? settings[capabilityKey]
-      : undefined;
-
-  if (syncedValue === undefined && typeof manualValue === 'number' && Number.isFinite(manualValue)) {
-    const targetPatch = {};
-    if (manualModeKey) {
-      targetPatch[manualModeKey] = 'manual';
-    }
-    if (capabilityKey) {
-      targetPatch[capabilityKey] = manualValue;
-    }
-
-    if (Object.keys(targetPatch).length > 0 && typeof track.applyConstraints === 'function') {
-      try {
-        await track.applyConstraints({ advanced: [targetPatch] });
-      } catch (_) {
-        try {
-          await track.applyConstraints(targetPatch);
-        } catch (err) {
-          throw err;
-        }
-      }
-      ({ settings } = readTrackCapabilitiesAndSettings(track));
-      syncedValue =
-        capabilityKey && typeof settings[capabilityKey] === 'number'
-          ? settings[capabilityKey]
-          : manualValue;
-    }
-  }
-
-  return {
-    settings,
-    syncedValue,
-  };
-}
-
-export async function reapplyCurrentTrackConstraints(track, currentSettings = {}) {
-  if (!track) {
-    return null;
-  }
-
-  const { capabilities, settings: liveSettings } = readTrackCapabilitiesAndSettings(track);
-  const sourceSettings =
-    currentSettings && typeof currentSettings === 'object' && Object.keys(currentSettings).length > 0
-      ? currentSettings
-      : liveSettings;
-
-  const candidatePatch = {};
-  for (const [key, value] of Object.entries(sourceSettings)) {
-    if (value === undefined || value === null) continue;
-    if (
-      key === 'deviceId' ||
-      key === 'groupId' ||
-      key === 'width' ||
-      key === 'height' ||
-      key === 'frameRate' ||
-      key === 'aspectRatio' ||
-      key === 'facingMode' ||
-      key === 'resizeMode'
-    ) {
-      continue;
-    }
-    if (capabilities && Object.prototype.hasOwnProperty.call(capabilities, key)) {
-      candidatePatch[key] = value;
-    }
-  }
-
-  const sanitized = sanitizeConstraintPatchForTrack(track, candidatePatch);
-  if (Object.keys(sanitized).length > 0 && typeof track.applyConstraints === 'function') {
-    try {
-      await track.applyConstraints({ advanced: [sanitized] });
-    } catch (_) {
-      try {
-        await track.applyConstraints(sanitized);
-      } catch (_) {}
-    }
-  }
-
-  return typeof track.getSettings === 'function' ? track.getSettings() : liveSettings;
 }
 
 export async function requestScreenWakeLock(existingSentinel = null) {
