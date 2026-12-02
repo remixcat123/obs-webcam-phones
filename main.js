@@ -1289,6 +1289,7 @@ export async function initApp() {
   const emitterApp = getEl('emitter-app');
 
   if (route.mode === 'viewer') {
+    if (document.documentElement) document.documentElement.classList.add('viewer-mode');
     if (emitterApp) emitterApp.classList.add('hidden');
     if (obsApp) obsApp.classList.remove('hidden');
 
@@ -1356,6 +1357,12 @@ export async function initApp() {
       },
       onAuthRequired: (reason) => {
         showAuthModal(reason || 'Introduce la contraseña de la sala.');
+      },
+      onStateChange: (state) => {
+        // Sin conexión activa no debe quedar el último cuadro congelado en la escena
+        if (state !== 'streaming' && obsVideo && obsVideo.srcObject) {
+          obsVideo.srcObject = null;
+        }
       },
     });
 

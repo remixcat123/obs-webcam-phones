@@ -33,6 +33,13 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Receptor (fuente de navegador de OBS): fondo 100 % transparente.
+   Va con más especificidad que `html, body` y que el CSS por defecto de OBS. */
+html.viewer-mode,
+html.viewer-mode body {
+  background: transparent;
+}
+
 /* Utilidad base de visibilidad */
 .hidden {
   display: none !important;
