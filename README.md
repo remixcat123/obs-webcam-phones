@@ -16,4 +16,6 @@ Aplicación web estática (pensada para desplegarse en **GitHub Pages** bajo HTT
 
 ## Créditos, notas de campo y estado real
 - **Arquitectura y visión:** Definidas por el autor, con asistencia iterativa de **Gemini (IA)** en el diseño de contratos, depuración paso a paso y ajuste de la arquitectura modular.
+- **El relevo técnico (Gemini + Claude):** Como **Gemini** entró en bucle con soluciones redundantes, el proyecto se trasladó a **Claude**; combinando las observaciones de este último con las correcciones que Gemini recibía de él —y tras una revisión final de Claude—, se logró levantar este bonito proyecto.
 - **Estado actual ("funciona, pero..."):** Como buen proyecto en evolución que toca WebRTC, redes locales y drivers de cámara distintos según el teléfono, **tiene algunos fallos mínimos y comportamientos rebeldes bajo el capó**... aunque, si no los buscas, **creo que casi ni se notan**. Las *issues* y *PRs* para pulir esos detalles son más que bienvenidos.
+
