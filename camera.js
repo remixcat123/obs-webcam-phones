@@ -312,6 +312,82 @@ export async function reapplyDesiredState(track) {
   return result.settings;
 }
 
+// ===== Restauración verificada =====
+// Al abrir la cámara, Chrome puede rechazar los ajustes, o aceptarlos y no conservarlos.
+// Se comprueba lo que el sensor informa y se reaplica solo lo que falta.
+function expectedReportedModes(modeKey, value) {
+  // En Android, Chrome informa exposureMode "none" cuando la exposición es manual
+  return modeKey === 'exposureMode' && value === 'manual' ? ['manual', 'none'] : [value];
+}
+
+export function findSensorMismatches(track) {
+  if (!track || typeof track.getSettings !== 'function') return [];
+  const desired = getDesiredState(track);
+  const live = track.getSettings() || {};
+  const out = [];
+  for (const modeKey of Object.keys(SENSOR_GROUPS)) {
+    const want = desired[modeKey];
+    if (want === undefined || live[modeKey] === undefined) continue;
+    if (!expectedReportedModes(modeKey, want).includes(live[modeKey])) out.push(modeKey);
+  }
+  // El sensor puede acercar la temperatura a un valor preestablecido, pero no a uno muy lejano
+  if (
+    desired.whiteBalanceMode === 'manual' &&
+    typeof desired.colorTemperature === 'number' &&
+    typeof live.colorTemperature === 'number' &&
+    live.colorTemperature > 0 &&
+    Math.abs(live.colorTemperature - desired.colorTemperature) > 700
+  ) {
+    out.push('colorTemperature');
+  }
+  return out;
+}
+
+export async function restoreSensorStateVerified(track, saved, options = {}) {
+  const { delays = [900, 2500], isCurrent = () => true, onEvent = () => {}, onSettled = () => {} } = options;
+  const first = await restoreSensorState(track, saved);
+  const rejectedAtStart = Object.keys(first.rejected || {});
+  onEvent({ paso: 'restaurar', aceptados: Object.keys(first.accepted || {}), rechazados: rejectedAtStart });
+  if (!saved || Object.keys(saved).length === 0) return first;
+
+  const state = () => {
+    const desired = getDesiredState(track);
+    return {
+      missing: rejectedAtStart.filter((key) => !(key in desired)),
+      mismatches: findSensorMismatches(track),
+    };
+  };
+
+  delays.forEach((ms, i) => {
+    setTimeout(async () => {
+      if (!isCurrent() || track.readyState === 'ended') return;
+      const before = state();
+      if (before.missing.length === 0 && before.mismatches.length === 0) return;
+
+      const patch = {};
+      before.missing.forEach((key) => { patch[key] = saved[key]; });
+      if (before.mismatches.length > 0) Object.assign(patch, getDesiredState(track));
+
+      let res;
+      try {
+        res = await applySensorPatch(track, patch);
+      } catch (err) {
+        res = { settings: track.getSettings ? track.getSettings() : {}, rejected: { error: err && err.message } };
+      }
+      const after = state();
+      onEvent({
+        paso: `verificar ${i + 1}`,
+        faltaban: before.missing,
+        desajustes: before.mismatches,
+        rechazados: Object.keys(res.rejected || {}),
+        pendientes: [...after.missing, ...after.mismatches],
+      });
+      onSettled(res.settings, { attempt: i + 1, final: i === delays.length - 1, missing: after.missing, mismatches: after.mismatches });
+    }, ms);
+  });
+  return first;
+}
+
 // Cola: agrupa cambios rápidos (sliders) y aplica solo el último, de uno en uno
 const sensorQueues = new WeakMap();
 

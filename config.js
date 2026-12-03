@@ -356,6 +356,23 @@ export function resolveProfileDevice(profile, devices, currentDeviceId = '') {
   return profile.deviceId || profile.deviceLabel ? keep : { ...keep, matchedBy: 'sin-dato' };
 }
 
+// ===== Formato de valores del sensor =====
+// Los pasos llegan como float32 (0.00999999977...) y producen valores como 0.2199999988.
+// Se limpia solo lo que se MUESTRA; lo que se envía al sensor no cambia.
+export function decimalsForStep(step) {
+  const n = Number(step);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const str = String(Number(n.toPrecision(3)));
+  if (str.includes('e')) return 6;
+  return str.includes('.') ? str.split('.')[1].length : 0;
+}
+
+export function formatSensorValue(value, step) {
+  const v = Number(value);
+  if (!Number.isFinite(v)) return '';
+  return String(Number(v.toFixed(Math.min(decimalsForStep(step), 6))));
+}
+
 const SESSION_KEY = 'obs_p2p_session_v1';
 let sessionTimer = null;
 let pendingPatch = {};

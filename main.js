@@ -11,6 +11,7 @@ import {
   normalizeProfile,
   collectProfileSensorState,
   resolveProfileDevice,
+  formatSensorValue,
   clampAndStepValue,
   loadSession,
   saveSession,
@@ -25,6 +26,7 @@ import {
   queueSensorPatch,
   reapplyDesiredState,
   restoreSensorState,
+  restoreSensorStateVerified,
   SENSOR_GROUPS,
 } from './camera.js';
 import {
@@ -86,6 +88,10 @@ const appState = {
   bitrateKbps: 4000,
   codec: 'auto',
   powerSaver: false,
+  restoreLog: [],
+  capsAtOpen: null,
+  capsLog: [],
+  capTimers: [],
   codecInfo: null,
   stream: null,
   track: null,
@@ -438,7 +444,8 @@ function renderActiveSensorControls() {
     appState.capabilities,
     sensorViewState(),
     (key, value) => commitSensorChange({ [key]: value }),
-    (modeKey, value) => commitSensorChange({ [modeKey]: value })
+    (modeKey, value) => commitSensorChange({ [modeKey]: value }),
+    appState.settings
   );
 }
 
@@ -465,6 +472,9 @@ async function showDiagnostics() {
     settings: t && t.getSettings ? t.getSettings() : null,
     desired: t ? getDesiredState(t) : null,
     saved: loadSession().sensors || {},
+    capsAtOpen: appState.capsAtOpen,
+    capsLog: appState.capsLog,
+    restoreLog: appState.restoreLog,
     codecInfo: appState.codecInfo,
     senderCodecs: listCodecs('sender'),
     receiverCodecs: listCodecs('receiver'),
@@ -554,6 +564,46 @@ function persistSensors() {
   saveSession({ sensors: { ...all, [id]: getDesiredState(appState.track) } });
 }
 
+function changedCapabilityKeys(a, b) {
+  const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+  return [...keys].filter((k) => JSON.stringify((a || {})[k]) !== JSON.stringify((b || {})[k]));
+}
+
+// Chrome puede completar o cambiar las capacidades poco después de abrir la cámara.
+// Se vuelven a leer y, si cambian, se redibujan los controles con el rango nuevo.
+function scheduleCapabilityRefresh(track) {
+  (appState.capTimers || []).forEach((id) => clearTimeout(id));
+  appState.capTimers = [700, 2200].map((ms) =>
+    setTimeout(() => {
+      if (appState.track !== track || track.readyState === 'ended') return;
+      const fresh = readTrackCapabilitiesAndSettings(track).capabilities || {};
+      if (Object.keys(fresh).length === 0) return;
+      if (JSON.stringify(fresh) === JSON.stringify(appState.capabilities)) return;
+      appState.capsLog.push({
+        t: new Date().toISOString().slice(11, 19),
+        tras_ms: ms,
+        cambiaron: changedCapabilityKeys(appState.capabilities, fresh),
+      });
+      if (appState.capsLog.length > 10) appState.capsLog.shift();
+      appState.capabilities = fresh;
+      renderActiveSensorControls();
+    }, ms)
+  );
+}
+
+function handleRestoreSettled(track, settings, info) {
+  if (appState.track !== track) return;
+  if (settings) appState.settings = settings;
+  renderActiveSensorControls();
+  updatePreviewFormatBadge();
+  if (info && info.final && info.missing && info.missing.length > 0) {
+    showToast(
+      `No se pudo restaurar: ${info.missing.map(formatCapabilityLabel).join(', ')}. Vuelve a aplicarlo a mano.`,
+      5000
+    );
+  }
+}
+
 async function initializeOrSwitchCamera(options = {}) {
   const { resetFresh = true, preferredDeviceId = '', allowRearFallback = false } = options || {};
   const preset = getSelectedResolutionPreset();
@@ -590,11 +640,22 @@ async function initializeOrSwitchCamera(options = {}) {
     }
     appState.capabilities = opened.capabilities || {};
     appState.settings = opened.settings || {};
+    appState.capsAtOpen = JSON.parse(JSON.stringify(appState.capabilities));
+    scheduleCapabilityRefresh(appState.track);
     refreshFormatOptionsForCamera();
 
     const devId = appState.settings.deviceId || '';
     const saved = (loadSession().sensors || {})[devId] || {};
-    const restored = await restoreSensorState(appState.track, saved);
+    const restoredTrack = appState.track;
+    appState.restoreLog = [];
+    const restored = await restoreSensorStateVerified(restoredTrack, saved, {
+      isCurrent: () => appState.track === restoredTrack,
+      onEvent: (ev) => {
+        appState.restoreLog.push({ t: new Date().toISOString().slice(11, 19), ...ev });
+        if (appState.restoreLog.length > 20) appState.restoreLog.shift();
+      },
+      onSettled: (settings, info) => handleRestoreSettled(restoredTrack, settings, info),
+    });
     if (restored && restored.settings) appState.settings = restored.settings;
     const cont = getEl('sensor-controls-container');
     if (cont) cont.innerHTML = '';
@@ -1418,11 +1479,42 @@ export async function initApp() {
   setupEmitterPeer();
 }
 
+// Rango de un control numérico según las capacidades ACTUALES del sensor
+function rangeInfo(key, cap) {
+  const min = cap.min;
+  const max = cap.max;
+  const step = typeof cap.step === 'number' && cap.step > 0 ? cap.step : 1;
+  const useLog = key === 'exposureTime' && min > 0 && max / min > 100;
+  return { min, max, step, useLog };
+}
+
+function posToValue(r, p) {
+  return r.useLog ? r.min * Math.pow(r.max / r.min, p / 1000) : p;
+}
+
+function valueToPos(r, v) {
+  return r.useLog ? (1000 * Math.log(Math.max(v, r.min) / r.min)) / Math.log(r.max / r.min) : v;
+}
+
+function applyRangeAttrs(rangeInput, numberInput, r) {
+  if (rangeInput) {
+    rangeInput.min = r.useLog ? '0' : String(r.min);
+    rangeInput.max = r.useLog ? '1000' : String(r.max);
+    rangeInput.step = r.useLog ? '1' : String(r.step);
+  }
+  if (numberInput) {
+    numberInput.min = String(r.min);
+    numberInput.max = String(r.max);
+    numberInput.step = String(r.step);
+  }
+}
+
 export function renderSensorControls(
   capabilities,
   settings,
   onControlCommit,
-  onModeToggle
+  onModeToggle,
+  liveSettings
 ) {
   const container = getEl('sensor-controls-container');
   if (!container) return;
@@ -1464,48 +1556,41 @@ export function renderSensorControls(
       row.appendChild(spacer);
 
       if (typeof cap === 'object' && !isModeArray && typeof cap.min === 'number' && typeof cap.max === 'number') {
-        const min = cap.min;
-        const max = cap.max;
-        const step = typeof cap.step === 'number' && cap.step > 0 ? cap.step : 1;
-        const useLog = key === 'exposureTime' && min > 0 && max / min > 100;
-        const posToVal = (p) => (useLog ? min * Math.pow(max / min, p / 1000) : p);
-        const valToPos = (v) =>
-          useLog ? (1000 * Math.log(Math.max(v, min) / min)) / Math.log(max / min) : v;
+        const range = rangeInfo(key, cap);
+        row.__range = range;
 
         rangeInput = document.createElement('input');
         rangeInput.type = 'range';
         rangeInput.dataset.role = 'range-input';
-        rangeInput.min = useLog ? '0' : String(min);
-        rangeInput.max = useLog ? '1000' : String(max);
-        rangeInput.step = useLog ? '1' : String(step);
-        rangeInput.__toPos = valToPos;
 
         numberInput = document.createElement('input');
         numberInput.type = 'number';
         numberInput.dataset.role = 'number-input';
-        numberInput.min = String(min);
-        numberInput.max = String(max);
-        numberInput.step = String(step);
+
+        applyRangeAttrs(rangeInput, numberInput, range);
 
         rangeInput.addEventListener('input', () => {
-          const val = clampAndStepValue(posToVal(Number(rangeInput.value)), min, max, step);
-          numberInput.value = String(val);
+          const r = row.__range;
+          const val = clampAndStepValue(posToValue(r, Number(rangeInput.value)), r.min, r.max, r.step);
+          numberInput.value = formatSensorValue(val, r.step);
           if (typeof onControlCommit === 'function') onControlCommit(key, val, 'range');
         });
 
         numberInput.addEventListener('input', () => {
+          const r = row.__range;
           const n = Number(numberInput.value);
-          if (numberInput.value.trim() !== '' && Number.isFinite(n) && n >= min && n <= max) {
-            rangeInput.value = String(valToPos(n));
+          if (numberInput.value.trim() !== '' && Number.isFinite(n) && n >= r.min && n <= r.max) {
+            rangeInput.value = String(valueToPos(r, n));
           }
         });
 
         const commitNumberInput = () => {
+          const r = row.__range;
           const rawNum = Number(numberInput.value);
-          const fallback = posToVal(Number(rangeInput.value)) || min;
-          const clamped = clampAndStepValue(Number.isFinite(rawNum) ? rawNum : fallback, min, max, step);
-          numberInput.value = String(clamped);
-          rangeInput.value = String(valToPos(clamped));
+          const fallback = posToValue(r, Number(rangeInput.value)) || r.min;
+          const clamped = clampAndStepValue(Number.isFinite(rawNum) ? rawNum : fallback, r.min, r.max, r.step);
+          numberInput.value = formatSensorValue(clamped, r.step);
+          rangeInput.value = String(valueToPos(r, clamped));
           if (typeof onControlCommit === 'function') onControlCommit(key, clamped, 'number');
         };
         numberInput.addEventListener('change', commitNumberInput);
@@ -1558,21 +1643,31 @@ export function renderSensorControls(
     }
 
     if (typeof cap === 'object' && !isModeArray && typeof cap.min === 'number' && typeof cap.max === 'number') {
-      const min = cap.min;
-      const max = cap.max;
-      const step = typeof cap.step === 'number' && cap.step > 0 ? cap.step : 1;
+      const range = rangeInfo(key, cap);
+      const { min, max, step } = range;
+      const prev = row.__range;
+      if (!prev || prev.min !== min || prev.max !== max || prev.step !== step) {
+        applyRangeAttrs(rangeInput, numberInput, range);   // las capacidades cambiaron: se adopta el rango nuevo
+      }
+      row.__range = range;
       const initialRaw = typeof currSettings[key] === 'number' ? currSettings[key] : min;
       const initialVal = clampAndStepValue(initialRaw, min, max, step);
 
       if (rangeInput && document.activeElement !== rangeInput) {
-        rangeInput.value = String(rangeInput.__toPos ? rangeInput.__toPos(initialVal) : initialVal);
+        rangeInput.value = String(valueToPos(range, initialVal));
       }
       if (numberInput && document.activeElement !== numberInput) {
-        numberInput.value = String(initialVal);
+        numberInput.value = formatSensorValue(initialVal, step);
         if (key === 'exposureTime') {
           const sec = initialVal * 0.0001;
           row.children[1].textContent = sec >= 1 ? `${sec.toFixed(1)} s` : `1/${Math.round(1 / sec)} s`;
         }
+      }
+      if (key === 'colorTemperature' && row.children[1]) {
+        // El sensor puede aplicar un valor cercano al pedido: se muestra el real
+        const live = liveSettings && typeof liveSettings.colorTemperature === 'number' ? liveSettings.colorTemperature : 0;
+        const manualWb = currSettings.whiteBalanceMode === 'manual';
+        row.children[1].textContent = manualWb && live > 0 && Math.abs(live - initialVal) >= 1 ? `aplicado ${Math.round(live)} K` : '';
       }
 
       const isInputsDisabled = isAutoActive || (linkedModeKey && !supportedModes.includes('manual'));
