@@ -1,4 +1,5 @@
 import { getPeerConfig } from './config.js';
+import { checkRemoteAccess, createRateLimiter, parseIncoming } from './remote.js';
 
 function getPeerConstructor() {
   if (typeof Peer === 'function') {
@@ -313,7 +314,11 @@ export function createEmitterPeer(options = {}) {
     peerConfig = {},
     onIncomingCall = null,
     onStatusChange = null,
-    onError = null
+    onError = null,
+    getRemoteAccess = () => ({ enabled: false, password: "" }),
+    onRemoteOpen = null,
+    onRemoteMessage = null,
+    onRemoteChange = null
   } = options || {};
 
   const PeerCtor = getPeerConstructor();
@@ -550,6 +555,122 @@ export function createEmitterPeer(options = {}) {
     notifyError(err);
   });
 
+  // ---------- Control remoto (conexiones de datos, sin video) ----------
+  const remoteConns = new Set();
+  const notifyRemoteChange = () => {
+    if (!destroyed && typeof onRemoteChange === "function") onRemoteChange(remoteConns.size);
+  };
+  const sendTo = (conn, msg) => {
+    try {
+      if (conn && conn.open) conn.send(msg);
+    } catch (_) {}
+  };
+  const readRemoteAccess = () => {
+    try {
+      return (typeof getRemoteAccess === "function" && getRemoteAccess()) || {};
+    } catch (_) {
+      return {};
+    }
+  };
+
+  peer.on("connection", (conn) => {
+    if (destroyed) {
+      try {
+        conn.close();
+      } catch (_) {}
+      return;
+    }
+
+    const meta = conn && conn.metadata && typeof conn.metadata === "object" ? conn.metadata : {};
+    let access;
+    if (meta.role !== "control") {
+      access = { ok: false, code: "BAD_MESSAGE", message: "Conexión no reconocida." };
+    } else {
+      const cfg = readRemoteAccess();
+      access = checkRemoteAccess({
+        enabled: Boolean(cfg.enabled),
+        expectedPassword: cfg.password,
+        providedPassword: meta.password,
+        activeCount: remoteConns.size
+      });
+    }
+    logCall(`control remoto: ${access.ok ? "aceptado" : "rechazado " + access.code}`);
+
+    if (!access.ok) {
+      const refuse = () => {
+        sendTo(conn, { t: "error", code: access.code, message: access.message });
+        setTimeout(() => {
+          try {
+            conn.close();
+          } catch (_) {}
+        }, 150);
+      };
+      if (conn.open) refuse();
+      else conn.on("open", refuse);
+      return;
+    }
+
+    remoteConns.add(conn);
+    const limiter = createRateLimiter({ ratePerSec: 40, burst: 60 });
+    const reply = (msg) => sendTo(conn, msg);
+    const drop = () => {
+      if (remoteConns.delete(conn)) notifyRemoteChange();
+    };
+    let opened = false;
+    const handleOpen = () => {
+      if (opened) return;
+      opened = true;
+      notifyRemoteChange();
+      if (typeof onRemoteOpen === "function") {
+        try {
+          onRemoteOpen(reply, conn);
+        } catch (_) {}
+      }
+    };
+
+    conn.on("open", handleOpen);
+    conn.on("data", (data) => {
+      if (destroyed) return;
+      // El permiso se revalida en cada mensaje: puede apagarse con el control ya conectado
+      if (!readRemoteAccess().enabled) {
+        reply({ t: "error", code: "DISABLED", message: "El control remoto está desactivado en el teléfono." });
+        try {
+          conn.close();
+        } catch (_) {}
+        return;
+      }
+      if (!limiter.allow()) return;
+      const msg = parseIncoming(data, { maxBytes: 2048, allowed: ["set", "bitrate", "sync", "ping"] });
+      if (!msg || typeof onRemoteMessage !== "function") return;
+      Promise.resolve()
+        .then(() => onRemoteMessage(msg, reply, conn))
+        .catch(() => {});
+    });
+    conn.on("close", drop);
+    conn.on("error", drop);
+    if (conn.open) handleOpen();
+  });
+
+  const remote = {
+    count: () => remoteConns.size,
+    broadcast: (msg) => {
+      for (const c of remoteConns) sendTo(c, msg);
+    },
+    closeAll: (code, message) => {
+      const list = [...remoteConns];
+      remoteConns.clear();
+      for (const c of list) {
+        if (code) sendTo(c, { t: "error", code, message: message || code });
+        setTimeout(() => {
+          try {
+            c.close();
+          } catch (_) {}
+        }, 150);
+      }
+      notifyRemoteChange();
+    }
+  };
+
   const setMaxBitrate = async (kbps) => {
     const numeric = Number(kbps);
     if (!Number.isFinite(numeric) || numeric <= 0) return;
@@ -608,7 +729,8 @@ export function createEmitterPeer(options = {}) {
     peer,
     destroy,
     setMaxBitrate,
-    closeCalls
+    closeCalls,
+    remote
   };
 }
 

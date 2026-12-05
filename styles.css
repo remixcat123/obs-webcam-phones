@@ -114,7 +114,8 @@ html.viewer-mode body {
 }
 
 /* Vista Emisor */
-#emitter-app {
+#emitter-app,
+#remote-app {
   max-width: 960px;
   margin: 0 auto;
   padding: 16px;
@@ -522,4 +523,46 @@ button[type="submit"]:hover:not(:disabled),
   content: " · apagado (modo ahorro)";
   font-weight: 400;
   color: var(--text-secondary);
+}
+
+/* Control remoto */
+.remote-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.remote-status {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.remote-offline {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.remote-error {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--danger);
+  font-size: 0.9rem;
+  color: var(--danger);
+}
+
+.remote-note {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--warning);
+}
+
+.remote-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }

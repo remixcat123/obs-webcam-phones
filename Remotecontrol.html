@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Control remoto · Webcam P2P para OBS</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+  <script type="module" src="./remotecontrol.js"></script>
+</head>
+<body>
+  <main id="remote-app">
+    <header class="app-header">
+      <h1>Control remoto</h1>
+      <div class="status-badge">
+        <span id="status-indicator" class="status-dot status-dot--init" aria-hidden="true"></span>
+        <span id="status-text">Iniciando...</span>
+      </div>
+    </header>
+
+    <p id="remote-error" class="remote-error hidden" role="alert"></p>
+    <p id="remote-note" class="remote-note hidden" role="status"></p>
+
+    <section id="password-panel" class="panel hidden">
+      <h2>Clave de la sala</h2>
+      <form id="password-form" class="field">
+        <label for="remote-password-input">Clave</label>
+        <input id="remote-password-input" type="password" autocomplete="off" placeholder="Clave de la sala" />
+        <div class="actions-row">
+          <button type="submit">Conectar</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header-inline">
+        <h2>Cámara</h2>
+        <button id="resync-btn" type="button">Resincronizar</button>
+      </div>
+      <div class="remote-meta">
+        <span id="remote-camera">--</span>
+        <span id="remote-resolution">--</span>
+        <span>Latencia: <span id="remote-rtt">--</span></span>
+      </div>
+      <div class="field">
+        <label for="remote-bitrate-select">Bitrate máx. WebRTC</label>
+        <select id="remote-bitrate-select"></select>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Ajustes del sensor</h2>
+      <div id="sensor-controls-container" class="sensor-controls-list remote-offline"></div>
+    </section>
+  </main>
+</body>
+</html>

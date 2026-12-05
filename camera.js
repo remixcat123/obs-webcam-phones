@@ -178,7 +178,7 @@ Object.entries(SENSOR_GROUPS).forEach(([mode, keys]) =>
 
 // Valores de arranque al pasar a manual si el sensor no informa los actuales.
 // exposureTime va en unidades de 100 µs (167 ≈ 1/60 s). Se recortan al rango real.
-const MANUAL_DEFAULTS = { exposureTime: 167, iso: 400 };
+const MANUAL_DEFAULTS = { exposureTime: 167, iso: 400, colorTemperature: 5000, focusDistance: 1 };
 
 export function seedDesiredState(track, desired) { track.__desired = { ...(desired || {}) }; }
 export function getDesiredState(track) { return { ...((track && track.__desired) || {}) }; }
@@ -224,10 +224,15 @@ function withManualCompanions(track, patch) {
       if (out[k] !== undefined) continue;
       const cap = caps[k];
       if (!cap || typeof cap !== 'object') continue;
-      let v = desired[k];
-      if (typeof v !== 'number') v = live[k];
-      if (typeof v !== 'number') v = MANUAL_DEFAULTS[k];
-      if (typeof v !== 'number' && Number.isFinite(cap.min) && Number.isFinite(cap.max)) {
+      // Mientras el modo es automático, Chrome puede informar 0 (fuera del rango válido):
+      // ese valor no sirve de punto de partida y dejaría la imagen negra (exposición 1/10000 s).
+      const usable = (x) =>
+        typeof x === 'number' && Number.isFinite(x) &&
+        (cap.min === undefined || x >= cap.min) && (cap.max === undefined || x <= cap.max);
+      let v = usable(desired[k]) ? desired[k] : undefined;
+      if (v === undefined && usable(live[k])) v = live[k];
+      if (v === undefined && typeof MANUAL_DEFAULTS[k] === 'number') v = MANUAL_DEFAULTS[k];
+      if (v === undefined && Number.isFinite(cap.min) && Number.isFinite(cap.max)) {
         v = (cap.min + cap.max) / 2;
       }
       if (typeof v === 'number') {

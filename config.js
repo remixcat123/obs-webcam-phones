@@ -110,6 +110,18 @@ export function buildObsViewerUrl(roomId, password = '', baseHref = window.locat
   return url.toString();
 }
 
+// URL de la página del control remoto, junto a la app (misma carpeta)
+export function buildRemoteControlUrl(roomId, password = '', baseHref = window.location.href) {
+  const url = new URL('remotecontrol.html', baseHref);
+  const params = new URLSearchParams();
+  if (typeof roomId === 'string' && roomId.trim() !== '') params.set('id', roomId.trim());
+  if (typeof password === 'string' && password.length > 0) params.set('password', password);
+  const qs = params.toString();
+  url.search = qs ? `?${qs}` : '';
+  url.hash = '';
+  return url.toString();
+}
+
 export function getPeerConfig(overrides = {}) {
   const opts = overrides && typeof overrides === 'object' ? overrides : {};
   const customIceServers =

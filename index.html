@@ -83,12 +83,21 @@
 
       <div class="actions-row">
         <button id="copy-obs-url-btn" type="button">Copiar URL para OBS</button>
+        <button id="copy-remote-url-btn" type="button">Copiar URL del control remoto</button>
         <button id="reset-room-btn" type="button">Reiniciar Sala</button>
         <button id="oled-mode-btn" type="button">Modo OLED</button>
       </div>
 
+      <div class="remote-row">
+        <label class="switch-row" for="remote-toggle">
+          <input id="remote-toggle" type="checkbox" />
+          <span>Permitir control remoto</span>
+        </label>
+        <span id="remote-status" class="remote-status">Apagado</span>
+      </div>
+
       <div id="obs-url-fallback-box" class="fallback-box hidden">
-        <label for="obs-url-fallback-input">Copia manualmente la URL para OBS:</label>
+        <label for="obs-url-fallback-input">Copia manualmente la URL:</label>
         <input id="obs-url-fallback-input" type="text" readonly />
       </div>
     </section>
