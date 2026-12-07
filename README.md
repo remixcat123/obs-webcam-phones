@@ -8,7 +8,7 @@ No necesita servidor propio, instalación ni paso de compilación: son archivos 
  
 | Página | URL | Para qué sirve |
 |---|---|---|
-| **Emisor** | `https://USUARIO.github.io/REPO/` | Se abre en el teléfono o la PC con la cámara. Aquí se configura todo. |
+| **Emisor** | `https://remixcat123.github.io/obs-webcam-phones/` | Se abre en el teléfono o la PC con la cámara. Aquí se configura todo. |
 | **Receptor** | `.../?view&id=SALA&password=CLAVE` | Se pega en OBS como *Fuente de Navegador*. Fondo transparente. |
 | **Control remoto** | `.../remotecontrol.html?id=SALA&password=CLAVE` | Se abre en cualquier navegador para ajustar la cámara a distancia. |
  
@@ -127,7 +127,7 @@ Versión base: doble modo emisor/receptor, perfiles, monitor, Modo OLED.
  
 ## Créditos y notas de campo
  
-- **Arquitectura y visión:** definidas por el autor, que decidió qué debía hacer cada pieza y probó cada cambio en teléfonos reales.
+- **Arquitectura y visión:** definidas por mi, decidiendo qué debía hacer cada pieza y probó cada cambio en teléfonos reales.
 - **De Gemini a Claude:** la primera versión del proyecto la levantó **Gemini (IA)**. Cuando empezó a entrar en bucles con soluciones redundantes y no podía seguir el ritmo, el proyecto se migró a **Claude (IA)**.
 - **Fase mixta:** durante un tiempo Claude revisaba y daba observaciones, y Gemini aplicaba las correcciones.
 - **El relevo final:** cuando Gemini se quedó corto, **Claude tomó el control del código** y lo llevó al entregable actual, verificando con simulaciones y navegadores de prueba antes de cada entrega. Las pruebas en hardware real las hizo el autor.
